@@ -44,6 +44,12 @@ textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px so
 </section>
 
 <section id="logs" class="box" hidden><table><thead><tr><th>เวลา</th><th>คีย์</th><th>เหตุการณ์</th><th>HWID</th></tr></thead><tbody id="logRows"></tbody></table></section>
+<section id="api" class="box" hidden>
+<p>API URL (ใส่ในโปรแกรม)</p><div class="row"><input id="apiUrl" readonly style="flex:1;min-width:220px"><button id="copyUrl">คัดลอก URL</button></div>
+<div class="row"><input id="apiName" placeholder="ชื่อ เช่น โปรแกรมหลัก" maxlength="60"><button id="apiCreate" class="pri">สร้าง API Key</button></div>
+<div class="row"><input id="apiNew" readonly placeholder="API Key ใหม่จะแสดงที่นี่ครั้งเดียว" style="flex:1;min-width:220px"><button id="copyApi">คัดลอก API Key</button></div>
+<table><thead><tr><th>ชื่อ</th><th>ขึ้นต้นด้วย</th><th>ใช้ล่าสุด</th><th></th></tr></thead><tbody id="apiRows"></tbody></table>
+</section>
 </main>
 <dialog id="dlg"></dialog>
 
@@ -127,14 +133,29 @@ function detail(id) {
   );
 }
 
+async function loadApi() {
+  $("apiRows").replaceChildren(...(await api("/admin/apikeys")).items.map(k => {
+    const tr = el("tr"); [k.name, k.prefix + "…", k.last_used ? when(k.last_used) : "ยังไม่เคย"].forEach(v => tr.append(el("td", v)));
+    const td = el("td"); td.append(btn("ลบ", async () => { if (!confirm("ลบ API Key นี้? โปรแกรมที่ใช้อยู่จะเชื่อมต่อไม่ได้")) return; await api("/admin/apikeys/delete", {id:k.id}); await loadApi(); }, "del"));
+    tr.append(td); return tr;
+  }));
+}
+$("apiUrl").value = location.origin + "/api/v1/verify";
+$("copyUrl").onclick = () => run(() => copy($("apiUrl").value));
+$("copyApi").onclick = () => run(() => copy($("apiNew").value));
+$("apiCreate").onclick = () => run(async () => {
+  const name = $("apiName").value.trim(); if (!name) return say("ใส่ชื่อก่อน");
+  $("apiNew").value = (await api("/admin/apikeys", {name})).api_key; await loadApi(); say("สร้างแล้ว คัดลอกเก็บไว้ตอนนี้");
+});
 async function tab(name) {
+  if (name === "api") await loadApi();
   for (const s of document.querySelectorAll("section")) s.hidden = s.id !== name;
   for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === name);
   if (name === "keys") await load();
   if (name === "logs") $("logRows").replaceChildren(...(await api("/admin/logs")).items.map(l => {
     const tr = el("tr"); [when(l.created_at), l.key_prefix, l.event_type, l.hwid || "-"].forEach(v => tr.append(el("td", v))); return tr; }));
 }
-for (const [k, n] of [["keys","รายการคีย์"],["create","สร้างคีย์"],["backup","สำรองข้อมูล"],["logs","ประวัติ"]]) {
+for (const [k, n] of [["keys","รายการคีย์"],["create","สร้างคีย์"],["backup","สำรองข้อมูล"],["logs","ประวัติ"],["api","API"]]) {
   const b = btn(n, () => tab(k)); b.dataset.tab = k; $("tabs").append(b);
 }
 $("q").oninput = () => { page = 0; sel.clear(); render(); };

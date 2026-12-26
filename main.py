@@ -11,7 +11,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
@@ -100,6 +100,7 @@ def init_db():
         conn.execute("SELECT pg_advisory_xact_lock(1)")
         conn.execute("CREATE TABLE IF NOT EXISTS admin_sessions (token TEXT PRIMARY KEY, expires DOUBLE PRECISION NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS login_fails (t DOUBLE PRECISION NOT NULL, ip TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS api_keys (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL, prefix TEXT NOT NULL, created_at TEXT NOT NULL, last_used TEXT)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS licenses (
                 id BIGSERIAL PRIMARY KEY,
@@ -133,7 +134,22 @@ def init_db():
             )
         """)
 
-init_db()
+db_ready = False
+
+@app.middleware("http")
+async def ensure_db(request: Request, call_next):
+    """สร้างตารางตอนมี request แรก ถ้าฐานข้อมูลมีปัญหาให้บอกสาเหตุแทนการล่ม"""
+    global db_ready
+    if not db_ready:
+        if not DATABASE_URL:
+            return PlainTextResponse("ยังไม่ได้ตั้ง DATABASE_URL: เชื่อม Neon ในแท็บ Storage แล้วกด Redeploy", status_code=503)
+        try:
+            init_db()
+            db_ready = True
+        except Exception:
+            log.exception("Database init failed")
+            return PlainTextResponse("เชื่อมต่อฐานข้อมูลไม่ได้: ตรวจค่า DATABASE_URL และดู Logs ใน Vercel", status_code=503)
+    return await call_next(request)
 
 class GenerateReq(BaseModel):
     days: int = Field(default=7, ge=0, le=3650)
@@ -420,8 +436,51 @@ def list_logs():
         rows = conn.execute("SELECT * FROM logs ORDER BY id DESC LIMIT 200").fetchall()
     return {"items": [dict(r) for r in rows]}
 
+class ApiKeyReq(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+class ApiKeyDeleteReq(BaseModel):
+    id: int
+
+@admin.get("/apikeys")
+def list_api_keys():
+    with db() as conn:
+        rows = conn.execute("SELECT id, name, prefix, created_at, last_used FROM api_keys ORDER BY id DESC").fetchall()
+    return {"items": rows}
+
+@admin.post("/apikeys")
+def create_api_key(req: ApiKeyReq):
+    token = "gxapi_" + secrets.token_urlsafe(32)
+    with db() as conn:  # เก็บเฉพาะ hash จึงแสดงคีย์เต็มได้ครั้งเดียว
+        conn.execute("INSERT INTO api_keys (name, key_hash, prefix, created_at) VALUES (?, ?, ?, ?)",
+                     (req.name, hashlib.sha256(token.encode()).hexdigest(), token[:12], datetime.now(timezone.utc).isoformat()))
+    return {"api_key": token}
+
+@admin.post("/apikeys/delete")
+def delete_api_key(req: ApiKeyDeleteReq):
+    with db() as conn:
+        conn.execute("DELETE FROM api_keys WHERE id = ?", (req.id,))
+    return {"ok": True}
+
+def require_api_key(request: Request):
+    token = request.headers.get("x-api-key", "")
+    with db() as conn:
+        row = conn.execute("UPDATE api_keys SET last_used = ? WHERE key_hash = ? RETURNING id",
+                           (datetime.now(timezone.utc).isoformat(), hashlib.sha256(token.encode()).hexdigest())).fetchone()
+    if not row:
+        raise HTTPException(status_code=401, detail="API key ไม่ถูกต้อง")
+
+@app.post("/api/v1/verify", dependencies=[Depends(require_api_key)])
+def api_verify(req: VerifyReq):
+    return verify_license(req)
+
 @app.post("/client/verify")
-def verify(req: VerifyReq):
+def client_verify(req: VerifyReq, request: Request):
+    if os.getenv("REQUIRE_API_KEY") == "1":
+        require_api_key(request)
+    return verify_license(req)
+
+def verify_license(req: VerifyReq):
     raw_key, hwid = req.key.strip(), req.hwid.strip()
     if not raw_key or not hwid:
         raise HTTPException(status_code=400, detail="Missing key or hwid")
