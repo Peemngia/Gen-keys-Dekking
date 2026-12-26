@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GOATX KeyGen Studio</title>
+<style>
+:root{--bg:#07080d;--card:#11131d;--in:#181b29;--line:#262a3d;--txt:#f4f6fb;--mut:#8d95ad;--acc:#7c3aed;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px system-ui,sans-serif}
+main,header{max-width:1100px;margin:auto;padding:14px}header{display:flex;justify-content:space-between;align-items:center;gap:8px}
+button,input,select,textarea{font:inherit;color:var(--txt);background:var(--in);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+button{cursor:pointer}button.pri{background:var(--acc);border-color:var(--acc)}button.del{color:#fca5a5;border-color:#7f1d1d}
+:focus-visible{outline:2px solid #a855f7}
+nav,.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;align-items:center}
+[aria-pressed=true]{background:var(--acc);border-color:var(--acc)}
+.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;overflow:auto}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mut);font-weight:500}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px}label{color:var(--mut)}.form input{width:100%;margin-top:4px}
+textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:14px;width:min(560px,94vw)}
+#msg{min-height:20px;color:#d8b4fe;white-space:pre-wrap}.mut{color:var(--mut)}
+</style></head><body>
+<header><b>GOATX KeyGen Studio</b><button id="logout">ออกจากระบบ</button></header>
+<main>
+<nav id="tabs"></nav>
+<div id="msg" role="status"></div>
+
+<section id="keys">
+<div class="row" id="filters"></div>
+<div class="row"><input id="q" placeholder="ค้นหาคีย์ หมายเหตุ หรือ HWID" style="flex:1;min-width:200px"><button id="reload">รีเฟรช</button></div>
+<div class="row"><span id="selCount" class="mut"></span><button id="copySel">คัดลอกคีย์</button><button id="revokeSel">ระงับ</button><button id="delSel" class="del">ลบคีย์ที่เลือก</button></div>
+<div class="box"><table><thead><tr><th><input type="checkbox" id="all" aria-label="เลือกทั้งหมด"></th><th>คีย์</th><th>สถานะ</th><th>อายุ / หมดอายุ</th><th>เครื่อง</th><th>หมายเหตุ</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="row" style="margin-top:10px"><button id="prev">ก่อนหน้า</button><span id="page" class="mut"></span><button id="next">ถัดไป</button></div>
+</section>
+
+<section id="create" class="box" hidden>
+<div class="form">
+<label>วัน<input id="days" type="number" value="7" min="0"></label><label>ชั่วโมง<input id="hours" type="number" value="0" min="0"></label><label>นาที<input id="minutes" type="number" value="0" min="0"></label>
+<label>จำนวนคีย์<input id="count" type="number" value="1" min="1" max="1000"></label><label>เครื่องต่อคีย์<input id="max_devices" type="number" value="1" min="1" max="20"></label><label>โควตารี HWID<input id="hwid_resets_limit" type="number" value="3" min="0"></label>
+<label>แพ็กเกจ<input id="plan_name" value="pro"></label><label>หมายเหตุ<input id="note" placeholder="ชื่อลูกค้า"></label>
+</div>
+<div class="row"><label><input type="checkbox" id="lifetime"> คีย์ถาวร</label><button id="gen" class="pri">สร้างคีย์</button><button id="copyNew">คัดลอกคีย์ที่สร้าง</button></div>
+<textarea id="out" rows="8" readonly></textarea>
+</section>
+
+<section id="backup" class="box" hidden>
+<div class="row"><button id="download" class="pri">ดาวน์โหลดไฟล์สำรอง</button><label>กู้คืนจากไฟล์ <input type="file" id="file" accept=".json"></label></div>
+<p class="mut">การกู้คืนจะเขียนทับคีย์ที่ซ้ำกัน และคีย์ที่ลบไปแล้วจะกลับมาถ้าอยู่ในไฟล์</p>
+</section>
+
+<section id="logs" class="box" hidden><table><thead><tr><th>เวลา</th><th>คีย์</th><th>เหตุการณ์</th><th>HWID</th></tr></thead><tbody id="logRows"></tbody></table></section>
+</main>
+<dialog id="dlg"></dialog>
+
+<script nonce="__NONCE__">
+const $ = id => document.getElementById(id);
+const PER = 50, NAMES = {all:"ทั้งหมด",unused:"ยังไม่ใช้",active:"ใช้งานอยู่",expired:"หมดอายุ",paused:"พัก",revoked:"ระงับ"};
+let items = [], filter = "all", page = 0, newKeys = "";
+const sel = new Set();
+const say = t => $("msg").textContent = t;
+function el(tag, text, attrs) { const e = document.createElement(tag); if (text != null) e.textContent = text; Object.assign(e, attrs || {}); return e; }
+function btn(text, fn, cls) { return el("button", text, {onclick: () => run(fn), className: cls || ""}); }
+async function run(fn) { say(""); try { await fn(); } catch (e) { say("ผิดพลาด: " + e.message); } }
+async function api(url, body) {
+  const r = await fetch(url, body && {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+  if (r.status === 401) location.reload();
+  const d = await r.json();
+  if (!r.ok) throw Object.assign(new Error(typeof d.detail === "string" ? d.detail : "ข้อมูลไม่ถูกต้อง"), {status:r.status});
+  return d;
+}
+const when = t => new Date(t).toLocaleString("th-TH");
+const age = x => x.is_lifetime ? "ถาวร" : x.expires_at ? when(x.expires_at) : +(x.duration_seconds / 86400).toFixed(2) + " วัน";
+const hw = s => JSON.parse(s || "[]");
+async function copy(text) { if (!text) return say("ยังไม่มีคีย์ให้คัดลอก"); await navigator.clipboard.writeText(text); say("คัดลอกแล้ว"); }
+
+async function load() { items = (await api("/admin/keys")).items; for (const id of sel) if (!items.some(x => x.id === id)) sel.delete(id); render(); }
+function shown() {
+  const q = $("q").value.trim().toLowerCase();
+  return items.filter(x => (filter === "all" || x.status === filter) && (!q || [x.key_value, x.note, x.bound_hwids].join(" ").toLowerCase().includes(q)));
+}
+function render() {
+  $("filters").replaceChildren(...Object.entries(NAMES).map(([k, n]) => {
+    const b = btn(n + " " + items.filter(x => k === "all" || x.status === k).length, () => { filter = k; page = 0; sel.clear(); render(); });
+    b.setAttribute("aria-pressed", k === filter); return b;
+  }));
+  const list = shown(), pages = Math.max(1, Math.ceil(list.length / PER));
+  page = Math.min(page, pages - 1);
+  $("rows").replaceChildren(...list.slice(page * PER, (page + 1) * PER).map(x => {
+    const tr = el("tr"), td = (...c) => { const d = el("td"); d.append(...c); tr.append(d); };
+    td(el("input", null, {type:"checkbox", checked:sel.has(x.id), onchange:e => { e.target.checked ? sel.add(x.id) : sel.delete(x.id); count(); }}));
+    td(el("b", x.key_value || x.key_prefix)); td(NAMES[x.status] || x.status); td(age(x)); td(hw(x.bound_hwids).length + "/" + x.max_devices); td(x.note || "-");
+    td(btn("คัดลอก", () => copy(x.key_value)), " ", btn("จัดการ", () => { detail(x.id); $("dlg").showModal(); }));
+    return tr;
+  }));
+  if (!list.length) { const tr = el("tr"); tr.append(el("td", "ไม่พบคีย์", {colSpan:7})); $("rows").append(tr); }
+  $("page").textContent = "หน้า " + (page + 1) + "/" + pages + " (" + list.length + " คีย์)";
+  $("all").checked = list.length > 0 && list.every(x => sel.has(x.id));
+  count();
+}
+function count() { $("selCount").textContent = "เลือก " + sel.size + " คีย์"; }
+
+async function remove(ids) {
+  if (!ids.length) return say("ยังไม่ได้เลือกคีย์");
+  if (!confirm("ลบ " + ids.length + " คีย์ถาวร? กู้คืนได้จากไฟล์สำรองเท่านั้น")) return;
+  let n = 0;
+  for (let i = 0; i < ids.length; i += 500) n += (await api("/admin/keys/delete", {ids:ids.slice(i, i + 500)})).deleted;
+  ids.forEach(i => sel.delete(i)); $("dlg").close(); await load(); say("ลบแล้ว " + n + " คีย์");
+}
+
+function detail(id) {
+  const x = items.find(i => i.id === id), d = $("dlg");
+  const row = (...c) => { const e = el("div", null, {className:"row"}); e.append(...c); return e; };
+  const refresh = async () => { await load(); detail(id); };
+  const act = async (action, extra) => {
+    try { await api("/admin/keys/action", {id, action, ...extra}); }
+    catch (e) { if (e.status !== 409 || !confirm("ใช้โควตารีครบแล้ว บังคับรีเซ็ต?")) throw e; await api("/admin/keys/action", {id, action, force:true}); }
+    await refresh();
+  };
+  const note = el("input", null, {value:x.note || ""}), dev = el("input", null, {type:"number", min:1, max:20, value:x.max_devices, style:"width:80px"});
+  const err = el("div", $("msg").textContent, {className:"mut"});
+  const devices = [...hw(x.bound_hwids).map(h => [h, false]), ...hw(x.blacklist_hwids).map(h => [h, true])];
+  d.replaceChildren(
+    el("h3", x.key_value), el("p", NAMES[x.status] + ", " + age(x) + ", รี HWID " + x.hwid_resets_used + "/" + x.hwid_resets_limit, {className:"mut"}), err,
+    row("หมายเหตุ", note, "เครื่อง", dev, btn("บันทึก", async () => { await api("/admin/keys/update", {id, note:note.value, max_devices:+dev.value}); await refresh(); say("บันทึกแล้ว"); }, "pri")),
+    row(btn("ต่ออายุ", async () => { const n = +prompt("เพิ่มกี่วัน?", "7"); if (n > 0) await act("extend_1d", {add_seconds:Math.round(n * 86400)}); }),
+      btn("ทำเป็นถาวร", async () => { if (confirm("เปลี่ยนเป็นคีย์ถาวร?")) await act("make_lifetime"); }),
+      btn("พัก", () => act("pause")), btn("เปิดใช้", () => act("resume")), btn("ระงับ", () => act("revoke")), btn("รีเซ็ต HWID", () => act("reset_hwid"))),
+    el("b", "เครื่องของคีย์นี้"),
+    ...(devices.length ? devices.map(([h, banned]) => row(el("span", h + (banned ? " (ถูกแบน)" : ""), {style:"word-break:break-all"}),
+      btn(banned ? "ปลดแบน" : "แบน", async () => { await api("/admin/keys/ban", {id, hwid:h, banned:!banned}); await refresh(); }))) : [el("p", "ยังไม่มีเครื่องผูก", {className:"mut"})]),
+    row(btn("ลบคีย์นี้", () => remove([id]), "del"), btn("ปิด", () => d.close()))
+  );
+}
+
+async function tab(name) {
+  for (const s of document.querySelectorAll("section")) s.hidden = s.id !== name;
+  for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === name);
+  if (name === "keys") await load();
+  if (name === "logs") $("logRows").replaceChildren(...(await api("/admin/logs")).items.map(l => {
+    const tr = el("tr"); [when(l.created_at), l.key_prefix, l.event_type, l.hwid || "-"].forEach(v => tr.append(el("td", v))); return tr; }));
+}
+for (const [k, n] of [["keys","รายการคีย์"],["create","สร้างคีย์"],["backup","สำรองข้อมูล"],["logs","ประวัติ"]]) {
+  const b = btn(n, () => tab(k)); b.dataset.tab = k; $("tabs").append(b);
+}
+$("q").oninput = () => { page = 0; sel.clear(); render(); };
+$("reload").onclick = () => run(load);
+$("prev").onclick = () => { page = Math.max(0, page - 1); render(); };
+$("next").onclick = () => { page++; render(); };
+$("all").onchange = e => { sel.clear(); if (e.target.checked) shown().forEach(x => sel.add(x.id)); render(); };
+$("copySel").onclick = () => run(() => copy(items.filter(x => sel.has(x.id)).map(x => x.key_value).join("\n")));
+$("delSel").onclick = () => run(() => remove([...sel]));
+$("revokeSel").onclick = () => run(async () => {
+  if (!sel.size || !confirm("ระงับ " + sel.size + " คีย์?")) return;
+  for (const id of sel) await api("/admin/keys/action", {id, action:"revoke"});
+  await load(); say("ระงับแล้ว");
+});
+$("gen").onclick = () => run(async () => {
+  const body = {lifetime:$("lifetime").checked, plan_name:$("plan_name").value, note:$("note").value};
+  for (const k of ["days","hours","minutes","count","max_devices","hwid_resets_limit"]) body[k] = Number($(k).value);
+  $("gen").disabled = true;
+  try { const d = await api("/admin/keys/generate", body); newKeys = d.keys.map(k => k.key).join("\n"); $("out").value = newKeys; say("สร้างแล้ว " + d.keys.length + " คีย์"); }
+  finally { $("gen").disabled = false; }
+});
+$("copyNew").onclick = () => run(() => copy(newKeys));
+$("download").onclick = () => run(async () => {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(await api("/admin/backup/export"))], {type:"application/json"}));
+  el("a", null, {href:url, download:"goatx-backup-" + new Date().toISOString().slice(0, 10) + ".json"}).click();
+  URL.revokeObjectURL(url);
+});
+$("file").onchange = e => run(async () => {
+  const f = e.target.files[0]; e.target.value = "";
+  if (!f || !confirm("กู้คืนจาก " + f.name + "?")) return;
+  let data = JSON.parse(await f.text()); data = data.snapshot || data;
+  const list = data.licenses || []; let n = 0;
+  if (!list.length) return say("ไม่พบคีย์ในไฟล์");
+  for (let i = 0; i < list.length; i += 500) { n += (await api("/admin/backup/import", {snapshot:{licenses:list.slice(i, i + 500)}})).imported; say("กู้คืนแล้ว " + n + "/" + list.length + " คีย์"); }
+});
+$("logout").onclick = async () => { await fetch("/auth/logout", {method:"POST"}); location.reload(); };
+run(() => tab("keys"));
+</script></body></html>

@@ -1,0 +1,458 @@
+import os
+import hmac
+import secrets
+import hashlib
+import psycopg
+from psycopg.rows import dict_row
+import json
+import logging
+import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Literal
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
+DEFAULT_SESSION_SECRET = "dekking-session-secret"
+SESSION_SECRET = os.getenv("SESSION_SECRET", DEFAULT_SESSION_SECRET).strip()
+
+# ---------- Admin auth ----------
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "admin").strip()
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "").strip()
+MIN_PASSWORD_LEN = 12
+COOKIE_NAME = "gx_admin"
+COOKIE_SECURE = os.getenv("COOKIE_SECURE", "1") != "0"  # ตั้ง 0 เฉพาะตอนทดสอบบนเครื่องตัวเอง (http)
+SESSION_TTL = 8 * 3600
+LOGIN_WINDOW = 15 * 60
+MAX_FAILS_PER_IP = 5
+MAX_FAILS_TOTAL = 50
+
+log = logging.getLogger("uvicorn.error")
+if len(ADMIN_PASSWORD) < MIN_PASSWORD_LEN:
+    log.warning("ADMIN_PASSWORD is missing or shorter than %d chars: admin login is DISABLED", MIN_PASSWORD_LEN)
+if SESSION_SECRET == DEFAULT_SESSION_SECRET:
+    log.warning("SESSION_SECRET is using the public default value")
+
+app = FastAPI(title="GOATX KeyGen Studio", version="9.1.0", docs_url=None, redoc_url=None, openapi_url=None)
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+def token_id(token: str) -> str:
+    return hmac.new(ADMIN_PASSWORD.encode(), token.encode(), hashlib.sha256).hexdigest()  # เปลี่ยนรหัส = ออกจากระบบทุกเครื่อง
+
+def is_admin(request: Request) -> bool:
+    token = request.cookies.get(COOKIE_NAME)
+    if not token:
+        return False
+    with db() as conn:
+        return conn.execute("SELECT 1 FROM admin_sessions WHERE token = ? AND expires > ?", (token_id(token), time.time())).fetchone() is not None
+
+def require_admin(request: Request):
+    if not is_admin(request):
+        raise HTTPException(status_code=401, detail="กรุณาเข้าสู่ระบบ")
+
+admin = APIRouter(prefix="/admin", dependencies=[Depends(require_admin)])
+
+def client_ip(request: Request) -> str:
+    forwarded = request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for", "").split(",")[0]
+    return forwarded.strip() or (request.client.host if request.client else "?")
+
+class Db:
+    """แปลง ? เป็น %s ให้ใช้กับ Postgres"""
+    def __init__(self, conn):
+        self.conn = conn
+    def execute(self, sql, params=()):
+        return self.conn.execute(sql.replace("?", "%s"), params)
+    def executemany(self, sql, rows):
+        with self.conn.cursor() as cur:
+            cur.executemany(sql.replace("?", "%s"), rows)
+
+@contextmanager
+def db():
+    """commit เมื่อสำเร็จ, rollback เมื่อผิดพลาด, แล้วปิด connection"""
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is not set")
+    with psycopg.connect(DATABASE_URL, row_factory=dict_row, prepare_threshold=None, connect_timeout=10) as conn:
+        yield Db(conn)
+
+def parse_time(value: str) -> datetime:
+    dt = datetime.fromisoformat(value)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+def live_status(activated_at, expires_at, is_lifetime) -> str:
+    if not activated_at:
+        return "unused"
+    if not is_lifetime and expires_at and datetime.now(timezone.utc) > parse_time(expires_at):
+        return "expired"
+    return "active"
+
+def init_db():
+    with db() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(1)")
+        conn.execute("CREATE TABLE IF NOT EXISTS admin_sessions (token TEXT PRIMARY KEY, expires DOUBLE PRECISION NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS login_fails (t DOUBLE PRECISION NOT NULL, ip TEXT NOT NULL)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS licenses (
+                id BIGSERIAL PRIMARY KEY,
+                key_hash TEXT UNIQUE NOT NULL,
+                key_prefix TEXT NOT NULL,
+                key_value TEXT NOT NULL DEFAULT '',
+                plan_name TEXT NOT NULL DEFAULT 'pro',
+                status TEXT NOT NULL DEFAULT 'unused',
+                is_lifetime INTEGER NOT NULL DEFAULT 0,
+                duration_seconds BIGINT NOT NULL DEFAULT 86400,
+                activated_at TEXT,
+                expires_at TEXT,
+                max_devices INTEGER NOT NULL DEFAULT 1,
+                hwid_resets_used INTEGER NOT NULL DEFAULT 0,
+                hwid_resets_limit INTEGER NOT NULL DEFAULT 3,
+                bound_hwids TEXT NOT NULL DEFAULT '[]',
+                blacklist_hwids TEXT NOT NULL DEFAULT '[]',
+                last_hwid TEXT DEFAULT '',
+                note TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS logs (
+                id BIGSERIAL PRIMARY KEY,
+                key_prefix TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                hwid TEXT DEFAULT '',
+                detail TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            )
+        """)
+
+init_db()
+
+class GenerateReq(BaseModel):
+    days: int = Field(default=7, ge=0, le=3650)
+    hours: int = Field(default=0, ge=0, le=23)
+    minutes: int = Field(default=0, ge=0, le=59)
+    lifetime: bool = False
+    count: int = Field(default=10, ge=1, le=1000)
+    max_devices: int = Field(default=1, ge=1, le=20)
+    hwid_resets_limit: int = Field(default=3, ge=0, le=1000000)
+    plan_name: str = "pro"
+    note: str = ""
+
+class ActionReq(BaseModel):
+    id: int
+    action: Literal["reset_hwid", "make_lifetime", "extend_1d", "pause", "resume", "revoke"]
+    add_seconds: int = Field(default=86400, ge=60, le=315360000)
+    force: bool = False
+
+class LoginReq(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=200)
+
+class ImportReq(BaseModel):
+    snapshot: dict
+
+class VerifyReq(BaseModel):
+    key: str = Field(max_length=100)
+    hwid: str = Field(max_length=256)
+    app_version: str = "1.0.0"
+
+@app.get("/health")
+def health():
+    return {"ok": True, "ts": datetime.now(timezone.utc).isoformat()}
+
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard.html"), encoding="utf-8") as f:
+    DASHBOARD_HTML = f.read()
+
+LOGIN_HTML = """<!doctype html>
+<html lang="th">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Admin Login</title>
+  <style>
+    body{margin:0;min-height:100vh;display:grid;place-items:center;background:#07080d;color:#f4f6fb;font-family:system-ui,sans-serif}
+    form{width:min(340px,90vw);background:#11131d;border:1px solid #262a3d;border-radius:24px;padding:24px;display:grid;gap:12px}
+    input,button{border-radius:14px;padding:12px;font-size:14px;border:1px solid #262a3d;background:#181b29;color:#f4f6fb}
+    button{background:#7c3aed;border:none;font-weight:700;cursor:pointer}
+    #msg{color:#fca5a5;font-size:13px;min-height:1em}
+  </style>
+</head>
+<body>
+  <form id="f">
+    <b>GOATX Admin</b>
+    <input id="u" placeholder="ชื่อผู้ใช้" autocomplete="username" required />
+    <input id="p" type="password" placeholder="รหัสผ่าน" autocomplete="current-password" required />
+    <button>เข้าสู่ระบบ</button>
+    <div id="msg"></div>
+  </form>
+  <script nonce="__NONCE__">
+    document.getElementById("f").addEventListener("submit", async e => {
+      e.preventDefault();
+      const msg = document.getElementById("msg");
+      try {
+        const r = await fetch("/auth/login", { method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username: document.getElementById("u").value, password: document.getElementById("p").value }) });
+        if (r.ok) return location.reload();
+        const d = await r.json();
+        msg.textContent = typeof d.detail === "string" ? d.detail : "เข้าสู่ระบบไม่สำเร็จ";
+      } catch (err) { msg.textContent = "เชื่อมต่อไม่ได้"; }
+    });
+  </script>
+</body>
+</html>"""
+
+@app.get("/", response_class=HTMLResponse)
+def ui(request: Request):
+    nonce = secrets.token_urlsafe(16)
+    html = DASHBOARD_HTML if is_admin(request) else LOGIN_HTML
+    csp = (f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; "
+           "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    return HTMLResponse(html.replace("__NONCE__", nonce), headers={"Content-Security-Policy": csp})
+
+@app.post("/auth/login")
+def login(req: LoginReq, request: Request, response: Response):
+    if len(ADMIN_PASSWORD) < MIN_PASSWORD_LEN:
+        raise HTTPException(status_code=503, detail="ยังไม่ได้ตั้ง ADMIN_PASSWORD (อย่างน้อย 12 ตัว)")
+    now, ip = time.time(), client_ip(request)
+    with db() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(2)")
+        conn.execute("DELETE FROM login_fails WHERE t <= ?", (now - LOGIN_WINDOW,))
+        n = conn.execute("SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE ip = ?) AS mine FROM login_fails", (ip,)).fetchone()
+        if n["total"] >= MAX_FAILS_TOTAL or n["mine"] >= MAX_FAILS_PER_IP:
+            raise HTTPException(status_code=429, detail="ลองผิดหลายครั้งเกินไป รอ 15 นาที")
+    user_ok = hmac.compare_digest(req.username.encode(), ADMIN_USERNAME.encode())
+    pass_ok = hmac.compare_digest(req.password.encode(), ADMIN_PASSWORD.encode())
+    if not (user_ok and pass_ok):
+        with db() as conn:
+            conn.execute("INSERT INTO login_fails (t, ip) VALUES (?, ?)", (now, ip))
+        raise HTTPException(status_code=401, detail="ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง")
+    token = secrets.token_urlsafe(32)
+    with db() as conn:
+        conn.execute("DELETE FROM admin_sessions WHERE expires <= ?", (now,))
+        conn.execute("INSERT INTO admin_sessions (token, expires) VALUES (?, ?)", (token_id(token), now + SESSION_TTL))
+    response.set_cookie(COOKIE_NAME, token, max_age=SESSION_TTL, httponly=True, secure=COOKIE_SECURE, samesite="strict")
+    return {"ok": True}
+
+@app.post("/auth/logout")
+def logout(request: Request, response: Response):
+    token = request.cookies.get(COOKIE_NAME)
+    if token:
+        with db() as conn:
+            conn.execute("DELETE FROM admin_sessions WHERE token = ?", (token_id(token),))
+    response.delete_cookie(COOKIE_NAME)
+    return {"ok": True}
+
+@admin.post("/keys/generate")
+def generate_keys(req: GenerateReq):
+    count = min(max(int(req.count), 1), 1000)
+    duration = req.days * 86400 + req.hours * 3600 + req.minutes * 60
+    if not req.lifetime and duration < 60:
+        raise HTTPException(status_code=400, detail="Duration must be >= 60s")
+    now = datetime.now(timezone.utc).isoformat()
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    created, lic_rows, log_rows = [], [], []
+    is_life = 1 if req.lifetime else 0
+    for _ in range(count):
+        b = secrets.token_bytes(12)
+        s1 = "".join(alphabet[b[i] % len(alphabet)] for i in range(0, 4))
+        s2 = "".join(alphabet[b[i] % len(alphabet)] for i in range(4, 8))
+        s3 = "".join(alphabet[b[i] % len(alphabet)] for i in range(8, 12))
+        raw = f"GOATX-{s1}-{s2}-{s3}"
+        kh = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        lic_rows.append((kh, raw, raw, req.plan_name, is_life, duration, req.max_devices, req.hwid_resets_limit, req.note, now))
+        log_rows.append((raw, "generate", "", f"life={req.lifetime}", now))
+        created.append({"key": raw})
+    with db() as conn:
+        conn.executemany(
+            "INSERT INTO licenses (key_hash, key_prefix, key_value, plan_name, status, is_lifetime, duration_seconds, max_devices, hwid_resets_limit, note, created_at) VALUES (?, ?, ?, ?, 'unused', ?, ?, ?, ?, ?, ?)",
+            lic_rows,
+        )
+        conn.executemany("INSERT INTO logs (key_prefix, event_type, hwid, detail, created_at) VALUES (?, ?, ?, ?, ?)", log_rows)
+    return {"keys": created}
+
+@admin.get("/keys")
+def list_keys():
+    with db() as conn:
+        items = [dict(r) for r in conn.execute("SELECT * FROM licenses ORDER BY id DESC").fetchall()]
+    for x in items:
+        if x["status"] == "active" and live_status(x["activated_at"] or x["created_at"], x["expires_at"], x["is_lifetime"]) == "expired":
+            x["status"] = "expired"
+    return {"items": items}
+
+@admin.post("/keys/action")
+def action_key(req: ActionReq):
+    with db() as conn:
+        row = conn.execute("SELECT * FROM licenses WHERE id = ? FOR UPDATE", (req.id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="ไม่พบคีย์")
+        held = row["status"] in ("paused", "revoked")  # สถานะที่การแก้อายุต้องไม่ปลดให้เอง
+        changes = {}
+        if req.action == "reset_hwid":
+            if row["hwid_resets_used"] >= row["hwid_resets_limit"] and not req.force:
+                raise HTTPException(status_code=409, detail="ใช้โควตารี HWID ครบแล้ว")
+            changes = {"bound_hwids": "[]", "last_hwid": "", "hwid_resets_used": row["hwid_resets_used"] + 1}
+        elif req.action == "make_lifetime":
+            changes = {"is_lifetime": 1, "expires_at": None}
+            if not held:
+                changes["status"] = live_status(row["activated_at"], None, True)
+        elif req.action == "extend_1d":
+            if row["is_lifetime"]:
+                raise HTTPException(status_code=400, detail="คีย์ถาวรไม่ต้องต่ออายุ")
+            if not row["activated_at"]:
+                # ยังไม่เริ่มนับเวลา: เพิ่มระยะเวลาของคีย์ ไม่ใช่กำหนดวันหมดอายุ
+                changes = {"duration_seconds": row["duration_seconds"] + req.add_seconds}
+            else:
+                now = datetime.now(timezone.utc)
+                base = parse_time(row["expires_at"]) if row["expires_at"] else now
+                changes = {"expires_at": (max(base, now) + timedelta(seconds=req.add_seconds)).isoformat()}
+                if not held:
+                    changes["status"] = "active"
+        elif req.action == "pause":
+            if row["status"] == "revoked":
+                raise HTTPException(status_code=400, detail="คีย์ถูกระงับอยู่")
+            changes = {"status": "paused"}
+        elif req.action == "resume":
+            changes = {"status": live_status(row["activated_at"], row["expires_at"], row["is_lifetime"])}
+        elif req.action == "revoke":
+            changes = {"status": "revoked"}
+        # ชื่อคอลัมน์มาจากโค้ดด้านบนเท่านั้น
+        sets = ", ".join(f"{k} = ?" for k in changes)
+        conn.execute(f"UPDATE licenses SET {sets} WHERE id = ?", (*changes.values(), req.id))
+        add_log(conn, row["key_prefix"], req.action)
+    return {"ok": True}
+
+@admin.get("/backup/export")
+def export_backup():
+    with db() as conn:
+        lics = [dict(r) for r in conn.execute("SELECT * FROM licenses").fetchall()]
+    payload = {"exported_at": datetime.now(timezone.utc).isoformat(), "licenses": lics}
+    return {"snapshot": payload}
+
+@admin.post("/backup/import")
+def import_backup(req: ImportReq):
+    data = req.snapshot
+    if isinstance(data.get("snapshot"), dict):  # รับไฟล์ที่ได้จาก Export ตรง ๆ
+        data = data["snapshot"]
+    lics = data.get("licenses")
+    if not isinstance(lics, list) or not lics:
+        raise HTTPException(status_code=400, detail="ไม่พบรายการ licenses ในไฟล์สำรอง")
+    try:
+        with db() as conn:
+            for r in lics:
+                if not isinstance(json.loads(r.get("bound_hwids", "[]")), list) or not isinstance(json.loads(r.get("blacklist_hwids", "[]")), list):
+                    raise ValueError("bad hwid list")
+                conn.execute(
+                "INSERT INTO licenses (key_hash, key_prefix, key_value, plan_name, status, is_lifetime, duration_seconds, activated_at, expires_at, max_devices, hwid_resets_used, hwid_resets_limit, bound_hwids, blacklist_hwids, last_hwid, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key_hash) DO UPDATE SET key_prefix = excluded.key_prefix, key_value = excluded.key_value, plan_name = excluded.plan_name, status = excluded.status, is_lifetime = excluded.is_lifetime, duration_seconds = excluded.duration_seconds, activated_at = excluded.activated_at, expires_at = excluded.expires_at, max_devices = excluded.max_devices, hwid_resets_used = excluded.hwid_resets_used, hwid_resets_limit = excluded.hwid_resets_limit, bound_hwids = excluded.bound_hwids, blacklist_hwids = excluded.blacklist_hwids, last_hwid = excluded.last_hwid, note = excluded.note, created_at = excluded.created_at",
+                (r["key_hash"], r["key_prefix"], r.get("key_value", r["key_prefix"]), r.get("plan_name","pro"), r.get("status","unused"), int(r.get("is_lifetime",0)), int(r.get("duration_seconds",86400)), r.get("activated_at"), r.get("expires_at"), int(r.get("max_devices",1)), int(r.get("hwid_resets_used",0)), int(r.get("hwid_resets_limit",3)), r.get("bound_hwids","[]"), r.get("blacklist_hwids","[]"), r.get("last_hwid",""), r.get("note",""), r.get("created_at", datetime.now(timezone.utc).isoformat())),
+            )
+    except (KeyError, TypeError, ValueError, AttributeError, psycopg.Error):
+        raise HTTPException(status_code=400, detail="ไฟล์สำรองไม่ถูกต้อง")
+    return {"ok": True, "imported": len(lics)}
+
+def add_log(conn, key: str, event: str, hwid: str = "", detail: str = ""):
+    conn.execute("INSERT INTO logs (key_prefix, event_type, hwid, detail, created_at) VALUES (?, ?, ?, ?, ?)",
+                 (key, event, hwid, detail, datetime.now(timezone.utc).isoformat()))
+    conn.execute("DELETE FROM logs WHERE id <= (SELECT MAX(id) FROM logs) - 5000")
+
+def find_key(conn, key_id: int):
+    row = conn.execute("SELECT * FROM licenses WHERE id = ? FOR UPDATE", (key_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="ไม่พบคีย์")
+    return row
+
+class DeleteReq(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+
+class UpdateReq(BaseModel):
+    id: int
+    note: str = Field(max_length=500)
+    max_devices: int = Field(ge=1, le=20)
+
+class BanReq(BaseModel):
+    id: int
+    hwid: str = Field(min_length=1, max_length=256)
+    banned: bool
+
+@admin.post("/keys/delete")
+def delete_keys(req: DeleteReq):
+    marks = ",".join("?" * len(req.ids))
+    with db() as conn:
+        rows = conn.execute(f"SELECT key_value, key_prefix FROM licenses WHERE id IN ({marks})", req.ids).fetchall()
+        conn.execute(f"DELETE FROM licenses WHERE id IN ({marks})", req.ids)
+        for r in rows:
+            add_log(conn, r["key_value"] or r["key_prefix"], "delete")
+    return {"deleted": len(rows)}
+
+@admin.post("/keys/update")
+def update_key(req: UpdateReq):
+    with db() as conn:
+        row = find_key(conn, req.id)
+        conn.execute("UPDATE licenses SET note = ?, max_devices = ? WHERE id = ?", (req.note, req.max_devices, req.id))
+        add_log(conn, row["key_prefix"], "update")
+    return {"ok": True}
+
+@admin.post("/keys/ban")
+def ban_hwid(req: BanReq):
+    with db() as conn:
+        row = find_key(conn, req.id)
+        banned = [h for h in json.loads(row["blacklist_hwids"] or "[]") if h != req.hwid]
+        bound = json.loads(row["bound_hwids"] or "[]")
+        if req.banned:
+            banned.append(req.hwid)
+            bound = [h for h in bound if h != req.hwid]
+        last = "" if req.banned and row["last_hwid"] == req.hwid else row["last_hwid"]
+        conn.execute("UPDATE licenses SET blacklist_hwids = ?, bound_hwids = ?, last_hwid = ? WHERE id = ?",
+                     (json.dumps(banned), json.dumps(bound), last, req.id))
+        add_log(conn, row["key_prefix"], "ban" if req.banned else "unban", req.hwid)
+    return {"ok": True}
+
+@admin.get("/logs")
+def list_logs():
+    with db() as conn:
+        rows = conn.execute("SELECT * FROM logs ORDER BY id DESC LIMIT 200").fetchall()
+    return {"items": [dict(r) for r in rows]}
+
+@app.post("/client/verify")
+def verify(req: VerifyReq):
+    raw_key, hwid = req.key.strip(), req.hwid.strip()
+    if not raw_key or not hwid:
+        raise HTTPException(status_code=400, detail="Missing key or hwid")
+    kh = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
+    now = datetime.now(timezone.utc)
+    with db() as conn:
+        row = conn.execute("SELECT * FROM licenses WHERE key_hash = ? FOR UPDATE", (kh,)).fetchone()
+        if not row:
+            return {"valid": False, "reason": "invalid_key"}
+        if row["status"] in ("revoked", "paused"):
+            return {"valid": False, "reason": row["status"]}
+        if hwid in json.loads(row["blacklist_hwids"] or "[]"):
+            return {"valid": False, "reason": "hwid_banned"}
+        is_life = bool(row["is_lifetime"])
+        activated_at, expires_at, status = row["activated_at"], row["expires_at"], row["status"]
+        if not activated_at or status == "unused":
+            activated_at, status = now.isoformat(), "active"
+            expires_at = None if is_life else (now + timedelta(seconds=int(row["duration_seconds"]))).isoformat()
+        elif not is_life and expires_at and now > parse_time(expires_at):
+            conn.execute("UPDATE licenses SET status = 'expired' WHERE id = ?", (row["id"],))
+            return {"valid": False, "reason": "expired"}
+        hwids = json.loads(row["bound_hwids"] or "[]")
+        if hwid not in hwids:
+            if len(hwids) >= int(row["max_devices"]):
+                return {"valid": False, "reason": "hwid_limit_reached"}
+            hwids.append(hwid)
+            add_log(conn, row["key_prefix"], "bind", hwid)
+        conn.execute("UPDATE licenses SET status=?, activated_at=?, expires_at=?, bound_hwids=?, last_hwid=? WHERE id=?", (status, activated_at, expires_at, json.dumps(hwids), hwid, row["id"]))
+    exp_token = "LIFETIME" if is_life else (expires_at or "")
+    sig = hmac.new(SESSION_SECRET.encode("utf-8"), f"{kh}:{hwid}:{exp_token}".encode("utf-8"), hashlib.sha256).hexdigest()
+    rem = -1 if is_life else max(0, int((parse_time(expires_at) - now).total_seconds()))
+    return {"valid": True, "lifetime": is_life, "expires_at": expires_at, "remaining_seconds": rem, "session_sig": sig}
+
+app.include_router(admin)
