@@ -6,10 +6,11 @@ import psycopg
 from psycopg.rows import dict_row
 import json
 import logging
+import re
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Literal
+from typing import Literal, Optional
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
@@ -100,6 +101,7 @@ def init_db():
         conn.execute("SELECT pg_advisory_xact_lock(1)")
         conn.execute("CREATE TABLE IF NOT EXISTS admin_sessions (token TEXT PRIMARY KEY, expires DOUBLE PRECISION NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS login_fails (t DOUBLE PRECISION NOT NULL, ip TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS programs (id BIGSERIAL PRIMARY KEY, name TEXT UNIQUE NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, min_version TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '')")
         conn.execute("CREATE TABLE IF NOT EXISTS api_keys (id BIGSERIAL PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT UNIQUE NOT NULL, prefix TEXT NOT NULL, created_at TEXT NOT NULL, last_used TEXT)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS licenses (
@@ -133,6 +135,13 @@ def init_db():
                 created_at TEXT NOT NULL
             )
         """)
+        conn.execute("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS program_id BIGINT")
+        for col in ("paused_at", "last_seen", "app_version"):
+            conn.execute(f"ALTER TABLE licenses ADD COLUMN IF NOT EXISTS {col} TEXT")
+        conn.execute("ALTER TABLE programs ADD COLUMN IF NOT EXISTS download_url TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE TABLE IF NOT EXISTS banned_hwids (hwid TEXT PRIMARY KEY, reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
+        conn.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS program_id BIGINT")
+        conn.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'verify'")
 
 db_ready = False
 
@@ -161,6 +170,8 @@ class GenerateReq(BaseModel):
     hwid_resets_limit: int = Field(default=3, ge=0, le=1000000)
     plan_name: str = "pro"
     note: str = ""
+    program_id: Optional[int] = None
+    prefix: str = Field(default="GOATX", pattern=r"^[A-Za-z0-9]{2,12}$")
 
 class ActionReq(BaseModel):
     id: int
@@ -276,19 +287,27 @@ def generate_keys(req: GenerateReq):
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
     created, lic_rows, log_rows = [], [], []
     is_life = 1 if req.lifetime else 0
+    # รหัสอายุในคีย์: LT = ถาวร, D = วัน, H = ชั่วโมง, M = นาที
+    if req.lifetime:
+        tag = "LT"
+    else:
+        size, unit = next((n, u) for n, u in ((86400, "D"), (3600, "H"), (60, "M")) if duration % n == 0)
+        tag = f"{duration // size}{unit}"
     for _ in range(count):
         b = secrets.token_bytes(12)
         s1 = "".join(alphabet[b[i] % len(alphabet)] for i in range(0, 4))
+        s1 = tag + s1[len(tag):]  # แทนต้นกลุ่มแรก ที่เหลือยังสุ่ม
         s2 = "".join(alphabet[b[i] % len(alphabet)] for i in range(4, 8))
         s3 = "".join(alphabet[b[i] % len(alphabet)] for i in range(8, 12))
-        raw = f"GOATX-{s1}-{s2}-{s3}"
+        raw = f"{req.prefix.upper()}-{s1}-{s2}-{s3}"
         kh = hashlib.sha256(raw.encode("utf-8")).hexdigest()
-        lic_rows.append((kh, raw, raw, req.plan_name, is_life, duration, req.max_devices, req.hwid_resets_limit, req.note, now))
+        lic_rows.append((kh, raw, raw, req.plan_name, is_life, duration, req.max_devices, req.hwid_resets_limit, req.note, now, req.program_id))
         log_rows.append((raw, "generate", "", f"life={req.lifetime}", now))
         created.append({"key": raw})
     with db() as conn:
+        check_program(conn, req.program_id)
         conn.executemany(
-            "INSERT INTO licenses (key_hash, key_prefix, key_value, plan_name, status, is_lifetime, duration_seconds, max_devices, hwid_resets_limit, note, created_at) VALUES (?, ?, ?, ?, 'unused', ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO licenses (key_hash, key_prefix, key_value, plan_name, status, is_lifetime, duration_seconds, max_devices, hwid_resets_limit, note, created_at, program_id) VALUES (?, ?, ?, ?, 'unused', ?, ?, ?, ?, ?, ?, ?)",
             lic_rows,
         )
         conn.executemany("INSERT INTO logs (key_prefix, event_type, hwid, detail, created_at) VALUES (?, ?, ?, ?, ?)", log_rows)
@@ -328,17 +347,20 @@ def action_key(req: ActionReq):
             else:
                 now = datetime.now(timezone.utc)
                 base = parse_time(row["expires_at"]) if row["expires_at"] else now
-                changes = {"expires_at": (max(base, now) + timedelta(seconds=req.add_seconds)).isoformat()}
+                changes = {"expires_at": (max(base, parse_time(row["paused_at"]) if row["paused_at"] else now) + timedelta(seconds=req.add_seconds)).isoformat()}
                 if not held:
                     changes["status"] = "active"
         elif req.action == "pause":
             if row["status"] == "revoked":
                 raise HTTPException(status_code=400, detail="คีย์ถูกระงับอยู่")
-            changes = {"status": "paused"}
+            changes = {"status": "paused", "paused_at": row["paused_at"] or datetime.now(timezone.utc).isoformat()}
         elif req.action == "resume":
-            changes = {"status": live_status(row["activated_at"], row["expires_at"], row["is_lifetime"])}
+            expires = row["expires_at"]
+            if row["paused_at"] and expires:  # คืนเวลาที่ถูกพักไว้
+                expires = (parse_time(expires) + (datetime.now(timezone.utc) - parse_time(row["paused_at"]))).isoformat()
+            changes = {"status": live_status(row["activated_at"], expires, row["is_lifetime"]), "expires_at": expires, "paused_at": None}
         elif req.action == "revoke":
-            changes = {"status": "revoked"}
+            changes = {"status": "revoked", "paused_at": None}
         # ชื่อคอลัมน์มาจากโค้ดด้านบนเท่านั้น
         sets = ", ".join(f"{k} = ?" for k in changes)
         conn.execute(f"UPDATE licenses SET {sets} WHERE id = ?", (*changes.values(), req.id))
@@ -349,7 +371,9 @@ def action_key(req: ActionReq):
 def export_backup():
     with db() as conn:
         lics = [dict(r) for r in conn.execute("SELECT * FROM licenses").fetchall()]
-    payload = {"exported_at": datetime.now(timezone.utc).isoformat(), "licenses": lics}
+        programs = conn.execute("SELECT * FROM programs").fetchall()
+        banned = conn.execute("SELECT * FROM banned_hwids").fetchall()
+    payload = {"banned_hwids": banned, "programs": programs, "exported_at": datetime.now(timezone.utc).isoformat(), "licenses": lics}
     return {"snapshot": payload}
 
 @admin.post("/backup/import")
@@ -362,13 +386,22 @@ def import_backup(req: ImportReq):
         raise HTTPException(status_code=400, detail="ไม่พบรายการ licenses ในไฟล์สำรอง")
     try:
         with db() as conn:
+            for p in data.get("programs", []):
+                conn.execute("INSERT INTO programs (id, name, enabled, min_version, message) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
+                             (int(p["id"]), p["name"], int(p["enabled"]), p["min_version"], p["message"]))
+                conn.execute("SELECT setval(pg_get_serial_sequence('programs','id'), (SELECT MAX(id) FROM programs))")
+                conn.execute("UPDATE programs SET download_url = ? WHERE id = ? AND download_url = ''", (p.get("download_url", ""), int(p["id"])))
+            for b in data.get("banned_hwids", []):
+                conn.execute("INSERT INTO banned_hwids (hwid, reason, created_at) VALUES (?, ?, ?) ON CONFLICT (hwid) DO NOTHING", (b["hwid"], b["reason"], b["created_at"]))
             for r in lics:
                 if not isinstance(json.loads(r.get("bound_hwids", "[]")), list) or not isinstance(json.loads(r.get("blacklist_hwids", "[]")), list):
                     raise ValueError("bad hwid list")
+                pid = r.get("program_id")
                 conn.execute(
                 "INSERT INTO licenses (key_hash, key_prefix, key_value, plan_name, status, is_lifetime, duration_seconds, activated_at, expires_at, max_devices, hwid_resets_used, hwid_resets_limit, bound_hwids, blacklist_hwids, last_hwid, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (key_hash) DO UPDATE SET key_prefix = excluded.key_prefix, key_value = excluded.key_value, plan_name = excluded.plan_name, status = excluded.status, is_lifetime = excluded.is_lifetime, duration_seconds = excluded.duration_seconds, activated_at = excluded.activated_at, expires_at = excluded.expires_at, max_devices = excluded.max_devices, hwid_resets_used = excluded.hwid_resets_used, hwid_resets_limit = excluded.hwid_resets_limit, bound_hwids = excluded.bound_hwids, blacklist_hwids = excluded.blacklist_hwids, last_hwid = excluded.last_hwid, note = excluded.note, created_at = excluded.created_at",
                 (r["key_hash"], r["key_prefix"], r.get("key_value", r["key_prefix"]), r.get("plan_name","pro"), r.get("status","unused"), int(r.get("is_lifetime",0)), int(r.get("duration_seconds",86400)), r.get("activated_at"), r.get("expires_at"), int(r.get("max_devices",1)), int(r.get("hwid_resets_used",0)), int(r.get("hwid_resets_limit",3)), r.get("bound_hwids","[]"), r.get("blacklist_hwids","[]"), r.get("last_hwid",""), r.get("note",""), r.get("created_at", datetime.now(timezone.utc).isoformat())),
             )
+                conn.execute("UPDATE licenses SET program_id = ?, paused_at = ?, last_seen = ?, app_version = ? WHERE key_hash = ?", (pid, r.get("paused_at"), r.get("last_seen"), r.get("app_version"), r["key_hash"]))
     except (KeyError, TypeError, ValueError, AttributeError, psycopg.Error):
         raise HTTPException(status_code=400, detail="ไฟล์สำรองไม่ถูกต้อง")
     return {"ok": True, "imported": len(lics)}
@@ -377,6 +410,10 @@ def add_log(conn, key: str, event: str, hwid: str = "", detail: str = ""):
     conn.execute("INSERT INTO logs (key_prefix, event_type, hwid, detail, created_at) VALUES (?, ?, ?, ?, ?)",
                  (key, event, hwid, detail, datetime.now(timezone.utc).isoformat()))
     conn.execute("DELETE FROM logs WHERE id <= (SELECT MAX(id) FROM logs) - 5000")
+
+def check_program(conn, program_id):
+    if program_id is not None and not conn.execute("SELECT 1 FROM programs WHERE id = ?", (program_id,)).fetchone():
+        raise HTTPException(status_code=404, detail="ไม่พบโปรแกรม")
 
 def find_key(conn, key_id: int):
     row = conn.execute("SELECT * FROM licenses WHERE id = ? FOR UPDATE", (key_id,)).fetchone()
@@ -438,49 +475,139 @@ def list_logs():
 
 class ApiKeyReq(BaseModel):
     name: str = Field(min_length=1, max_length=60)
+    program_id: int
+    scope: Literal["verify", "generate"] = "verify"
 
-class ApiKeyDeleteReq(BaseModel):
+class IdReq(BaseModel):
     id: int
+
+class ProgramReq(BaseModel):
+    id: Optional[int] = None
+    name: str = Field(min_length=1, max_length=60)
+    enabled: bool = True
+    min_version: str = Field(default="", max_length=20)
+    message: str = Field(default="", max_length=300)
+    download_url: str = Field(default="", max_length=500, pattern=r"^(https?://\S+)?$")
+
+class MoveReq(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=500)
+    program_id: Optional[int] = None
+
+@admin.get("/programs")
+def list_programs():
+    with db() as conn:
+        return {"items": conn.execute("SELECT * FROM programs ORDER BY id").fetchall()}
+
+@admin.post("/programs")
+def save_program(req: ProgramReq):
+    values = (req.name.strip(), int(req.enabled), req.min_version.strip(), req.message, req.download_url)
+    try:
+        with db() as conn:
+            if req.id is None:
+                conn.execute("INSERT INTO programs (name, enabled, min_version, message, download_url) VALUES (?, ?, ?, ?, ?)", values)
+            else:
+                conn.execute("UPDATE programs SET name = ?, enabled = ?, min_version = ?, message = ?, download_url = ? WHERE id = ?", (*values, req.id))
+    except psycopg.errors.UniqueViolation:
+        raise HTTPException(status_code=400, detail="มีโปรแกรมชื่อนี้แล้ว")
+    return {"ok": True}
+
+@admin.post("/programs/delete")
+def delete_program(req: IdReq):
+    with db() as conn:
+        if conn.execute("SELECT 1 FROM licenses WHERE program_id = ? LIMIT 1", (req.id,)).fetchone():
+            raise HTTPException(status_code=400, detail="ยังมีคีย์ในโปรแกรมนี้ ให้ย้ายหรือลบคีย์ก่อน")
+        conn.execute("DELETE FROM api_keys WHERE program_id = ?", (req.id,))
+        conn.execute("DELETE FROM programs WHERE id = ?", (req.id,))
+    return {"ok": True}
+
+@admin.post("/keys/move")
+def move_keys(req: MoveReq):
+    with db() as conn:
+        check_program(conn, req.program_id)
+        conn.execute(f"UPDATE licenses SET program_id = ? WHERE id IN ({','.join('?' * len(req.ids))})", (req.program_id, *req.ids))
+    return {"ok": True}
 
 @admin.get("/apikeys")
 def list_api_keys():
     with db() as conn:
-        rows = conn.execute("SELECT id, name, prefix, created_at, last_used FROM api_keys ORDER BY id DESC").fetchall()
+        rows = conn.execute("SELECT id, name, prefix, created_at, last_used, program_id, scope FROM api_keys ORDER BY id DESC").fetchall()
     return {"items": rows}
 
 @admin.post("/apikeys")
 def create_api_key(req: ApiKeyReq):
     token = "gxapi_" + secrets.token_urlsafe(32)
     with db() as conn:  # เก็บเฉพาะ hash จึงแสดงคีย์เต็มได้ครั้งเดียว
-        conn.execute("INSERT INTO api_keys (name, key_hash, prefix, created_at) VALUES (?, ?, ?, ?)",
-                     (req.name, hashlib.sha256(token.encode()).hexdigest(), token[:12], datetime.now(timezone.utc).isoformat()))
+        check_program(conn, req.program_id)
+        conn.execute("INSERT INTO api_keys (name, key_hash, prefix, created_at, program_id, scope) VALUES (?, ?, ?, ?, ?, ?)",
+                     (req.name, hashlib.sha256(token.encode()).hexdigest(), token[:12], datetime.now(timezone.utc).isoformat(), req.program_id, req.scope))
     return {"api_key": token}
 
 @admin.post("/apikeys/delete")
-def delete_api_key(req: ApiKeyDeleteReq):
+def delete_api_key(req: IdReq):
     with db() as conn:
         conn.execute("DELETE FROM api_keys WHERE id = ?", (req.id,))
     return {"ok": True}
 
-def require_api_key(request: Request):
+def require_api_key(request: Request, scope: str):
     token = request.headers.get("x-api-key", "")
     with db() as conn:
-        row = conn.execute("UPDATE api_keys SET last_used = ? WHERE key_hash = ? RETURNING id",
-                           (datetime.now(timezone.utc).isoformat(), hashlib.sha256(token.encode()).hexdigest())).fetchone()
+        row = conn.execute("UPDATE api_keys SET last_used = ? WHERE key_hash = ? AND scope = ? RETURNING program_id",
+                           (datetime.now(timezone.utc).isoformat(), hashlib.sha256(token.encode()).hexdigest(), scope)).fetchone()
     if not row:
         raise HTTPException(status_code=401, detail="API key ไม่ถูกต้อง")
+    return row["program_id"]
 
-@app.post("/api/v1/verify", dependencies=[Depends(require_api_key)])
-def api_verify(req: VerifyReq):
-    return verify_license(req)
+@app.post("/api/v1/verify")
+def api_verify(req: VerifyReq, request: Request):
+    return verify_license(req, require_api_key(request, "verify"))
 
+@app.post("/api/v1/keys")
+def api_generate(req: GenerateReq, request: Request):
+    program_id = require_api_key(request, "generate")
+    if program_id is None or req.count > 100:
+        raise HTTPException(status_code=400, detail="สร้างผ่าน API ได้ครั้งละไม่เกิน 100 คีย์")
+    req.program_id = program_id  # โปรแกรมกำหนดจาก API key เท่านั้น
+    return generate_keys(req)
+
+class BanDeviceReq(BaseModel):
+    hwid: str = Field(min_length=1, max_length=256)
+    reason: str = Field(default="", max_length=200)
+    banned: bool = True
+
+@admin.get("/banned")
+def list_banned():
+    with db() as conn:
+        return {"items": conn.execute("SELECT * FROM banned_hwids ORDER BY created_at DESC").fetchall()}
+
+@admin.post("/banned")
+def ban_device(req: BanDeviceReq):
+    with db() as conn:
+        if req.banned:
+            conn.execute("INSERT INTO banned_hwids (hwid, reason, created_at) VALUES (?, ?, ?) ON CONFLICT (hwid) DO NOTHING",
+                         (req.hwid.strip(), req.reason, datetime.now(timezone.utc).isoformat()))
+        else:
+            conn.execute("DELETE FROM banned_hwids WHERE hwid = ?", (req.hwid,))
+        add_log(conn, "-", "ban_all" if req.banned else "unban_all", req.hwid)
+    return {"ok": True}
+
+# URL เดิมของโปรแกรม: ใช้ได้กับคีย์ทุกโปรแกรม
 @app.post("/client/verify")
 def client_verify(req: VerifyReq, request: Request):
     if os.getenv("REQUIRE_API_KEY") == "1":
-        require_api_key(request)
-    return verify_license(req)
+        return verify_license(req, require_api_key(request, "verify"))
+    return verify_license(req, None, any_program=True)
 
-def verify_license(req: VerifyReq):
+# URL แยกโปรแกรม: รับเฉพาะคีย์ของโปรแกรมนั้น
+@app.post("/client/verify/{program_id}")
+def client_verify_program(program_id: int, req: VerifyReq, request: Request):
+    if os.getenv("REQUIRE_API_KEY") == "1" and require_api_key(request, "verify") != program_id:
+        raise HTTPException(status_code=401, detail="API key ไม่ตรงกับโปรแกรม")
+    return verify_license(req, program_id)
+
+def version_tuple(text: str):
+    return ([int(n) for n in re.findall(r"\d+", text)] + [0, 0, 0, 0])[:4]
+
+def verify_license(req: VerifyReq, program_id: Optional[int], any_program: bool = False):
     raw_key, hwid = req.key.strip(), req.hwid.strip()
     if not raw_key or not hwid:
         raise HTTPException(status_code=400, detail="Missing key or hwid")
@@ -488,8 +615,16 @@ def verify_license(req: VerifyReq):
     now = datetime.now(timezone.utc)
     with db() as conn:
         row = conn.execute("SELECT * FROM licenses WHERE key_hash = ? FOR UPDATE", (kh,)).fetchone()
-        if not row:
+        if not row or (not any_program and row["program_id"] != program_id):
             return {"valid": False, "reason": "invalid_key"}
+        program_id = row["program_id"]
+        program = conn.execute("SELECT * FROM programs WHERE id = ?", (program_id,)).fetchone() if program_id else None
+        if conn.execute("SELECT 1 FROM banned_hwids WHERE hwid = ?", (hwid,)).fetchone():
+            return {"valid": False, "reason": "hwid_banned"}
+        if program and not program["enabled"]:
+            return {"valid": False, "reason": "program_disabled", "message": program["message"]}
+        if program and program["min_version"] and version_tuple(req.app_version) < version_tuple(program["min_version"]):
+            return {"valid": False, "reason": "update_required", "min_version": program["min_version"], "message": program["message"], "download_url": program["download_url"]}
         if row["status"] in ("revoked", "paused"):
             return {"valid": False, "reason": row["status"]}
         if hwid in json.loads(row["blacklist_hwids"] or "[]"):
@@ -509,9 +644,12 @@ def verify_license(req: VerifyReq):
             hwids.append(hwid)
             add_log(conn, row["key_prefix"], "bind", hwid)
         conn.execute("UPDATE licenses SET status=?, activated_at=?, expires_at=?, bound_hwids=?, last_hwid=? WHERE id=?", (status, activated_at, expires_at, json.dumps(hwids), hwid, row["id"]))
+        conn.execute("UPDATE licenses SET last_seen = ?, app_version = ? WHERE id = ?", (now.isoformat(), req.app_version[:30], row["id"]))
     exp_token = "LIFETIME" if is_life else (expires_at or "")
     sig = hmac.new(SESSION_SECRET.encode("utf-8"), f"{kh}:{hwid}:{exp_token}".encode("utf-8"), hashlib.sha256).hexdigest()
     rem = -1 if is_life else max(0, int((parse_time(expires_at) - now).total_seconds()))
-    return {"valid": True, "lifetime": is_life, "expires_at": expires_at, "remaining_seconds": rem, "session_sig": sig}
+    return {"valid": True, "lifetime": is_life, "expires_at": expires_at, "remaining_seconds": rem, "session_sig": sig,
+            "program": program["name"] if program else None, "message": program["message"] if program else "",
+            "download_url": program["download_url"] if program else ""}
 
 app.include_router(admin)

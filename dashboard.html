@@ -1,29 +1,39 @@
 <!doctype html>
 <html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GOATX KeyGen Studio</title>
 <style>
-:root{--bg:#07080d;--card:#11131d;--in:#181b29;--line:#262a3d;--txt:#f4f6fb;--mut:#8d95ad;--acc:#7c3aed;color-scheme:dark}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px system-ui,sans-serif}
-main,header{max-width:1100px;margin:auto;padding:14px}header{display:flex;justify-content:space-between;align-items:center;gap:8px}
-button,input,select,textarea{font:inherit;color:var(--txt);background:var(--in);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
-button{cursor:pointer}button.pri{background:var(--acc);border-color:var(--acc)}button.del{color:#fca5a5;border-color:#7f1d1d}
-:focus-visible{outline:2px solid #a855f7}
-nav,.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px;align-items:center}
-[aria-pressed=true]{background:var(--acc);border-color:var(--acc)}
-.box{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;overflow:auto}
-table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mut);font-weight:500}
-.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:12px}label{color:var(--mut)}.form input{width:100%;margin-top:4px}
-textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:14px;width:min(560px,94vw)}
-#msg{min-height:20px;color:#d8b4fe;white-space:pre-wrap}.mut{color:var(--mut)}
+:root{--bg:#000;--card:#0b0b0d;--in:#141417;--line:#232328;--txt:#f5f5f7;--mut:#85858f;--acc:#8b5cf6;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 system-ui,"Noto Sans Thai",sans-serif}
+.app{display:grid;grid-template-columns:220px 1fr;min-height:100vh}
+aside{border-right:1px solid var(--line);padding:20px 14px;display:flex;flex-direction:column;gap:14px}
+.brand{font-weight:800;font-size:18px;letter-spacing:.04em}.brand span{color:var(--acc)}
+main{padding:24px;min-width:0;max-width:1200px;width:100%}h2{margin:0 0 16px;font-size:20px}
+button,input,select,textarea{font:inherit;color:var(--txt);background:var(--in);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+button{cursor:pointer}button:hover{border-color:var(--acc)}button.pri{background:var(--acc);border-color:var(--acc);color:#000;font-weight:700}button.del{color:#f87171;border-color:#4c1d1d}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+nav{display:flex;flex-direction:column;gap:4px;flex:1}nav button{text-align:left;border-color:transparent;background:none;color:var(--mut)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px;align-items:center}
+nav [aria-pressed=true]{background:var(--in);color:var(--txt);box-shadow:inset 3px 0 var(--acc)}
+#filters{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr))}#filters button{text-align:left;background:var(--card);padding:12px 14px}
+#filters [aria-pressed=true]{border-color:var(--acc);color:var(--acc)}
+.box{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;overflow:auto}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);white-space:nowrap}th{color:var(--mut);font-weight:500}tbody tr:hover{background:var(--in)}
+.form{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:14px}label{color:var(--mut)}.form input{width:100%;margin-top:4px}
+textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:12px;width:min(580px,94vw)}dialog::backdrop{background:#000c}
+#msg{min-height:22px;color:var(--acc);white-space:pre-wrap}.mut{color:var(--mut)}code{background:var(--in);padding:2px 6px;border-radius:5px}
+@media(max-width:760px){.app{display:block}aside{border-right:0;border-bottom:1px solid var(--line)}nav{flex-direction:row;overflow:auto}nav button{white-space:nowrap}main{padding:14px}}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}.stats b{display:block;font-size:26px}.bars{display:flex;gap:8px;align-items:flex-end;height:130px}.bars div{flex:1;text-align:center;color:var(--mut);font-size:12px}.bars i{display:block;background:var(--acc);border-radius:4px 4px 0 0}
 </style></head><body>
-<header><b>GOATX KeyGen Studio</b><button id="logout">ออกจากระบบ</button></header>
+<div class="app"><aside><div class="brand">GOATX <span>Studio</span></div><label>โปรแกรม<select id="prog" style="width:100%"></select></label><nav id="tabs"></nav><button id="logout">ออกจากระบบ</button></aside>
 <main>
-<nav id="tabs"></nav>
+<h2 id="title"></h2>
 <div id="msg" role="status"></div>
 
-<section id="keys">
+<section id="home" hidden><div class="stats" id="stats"></div><div class="box row" style="display:block"><p>เปิดใช้คีย์ใหม่ 7 วันล่าสุด</p><div class="bars" id="bars"></div></div><div class="box"><table><thead><tr><th>ใกล้หมดอายุ (3 วัน)</th><th>หมายเหตุ</th><th>หมดอายุ</th></tr></thead><tbody id="soon"></tbody></table></div></section>
+<section id="banned" class="box" hidden><div class="row"><input id="banHwid" placeholder="HWID ที่จะแบนจากทุกคีย์" style="flex:1"><input id="banReason" placeholder="เหตุผล"><button id="banAdd" class="del">แบนเครื่อง</button></div><table><thead><tr><th>HWID</th><th>เหตุผล</th><th>เมื่อ</th><th></th></tr></thead><tbody id="banRows"></tbody></table></section>
+<section id="keys" hidden>
 <div class="row" id="filters"></div>
 <div class="row"><input id="q" placeholder="ค้นหาคีย์ หมายเหตุ หรือ HWID" style="flex:1;min-width:200px"><button id="reload">รีเฟรช</button></div>
-<div class="row"><span id="selCount" class="mut"></span><button id="copySel">คัดลอกคีย์</button><button id="revokeSel">ระงับ</button><button id="delSel" class="del">ลบคีย์ที่เลือก</button></div>
+<div class="row"><span id="selCount" class="mut"></span><button id="copySel">คัดลอกคีย์</button><button id="revokeSel">ระงับ</button><button id="extendSel">ต่ออายุ</button><select id="moveTo" aria-label="ย้ายไปโปรแกรม"></select><button id="pauseSel">พัก</button><button id="resumeSel">เปิดใช้</button><button id="resetSel">รีเซ็ต HWID</button><button id="csv">ส่งออก CSV</button><button id="delSel" class="del">ลบคีย์ที่เลือก</button></div>
 <div class="box"><table><thead><tr><th><input type="checkbox" id="all" aria-label="เลือกทั้งหมด"></th><th>คีย์</th><th>สถานะ</th><th>อายุ / หมดอายุ</th><th>เครื่อง</th><th>หมายเหตุ</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
 <div class="row" style="margin-top:10px"><button id="prev">ก่อนหน้า</button><span id="page" class="mut"></span><button id="next">ถัดไป</button></div>
 </section>
@@ -32,7 +42,7 @@ textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px so
 <div class="form">
 <label>วัน<input id="days" type="number" value="7" min="0"></label><label>ชั่วโมง<input id="hours" type="number" value="0" min="0"></label><label>นาที<input id="minutes" type="number" value="0" min="0"></label>
 <label>จำนวนคีย์<input id="count" type="number" value="1" min="1" max="1000"></label><label>เครื่องต่อคีย์<input id="max_devices" type="number" value="1" min="1" max="20"></label><label>โควตารี HWID<input id="hwid_resets_limit" type="number" value="3" min="0"></label>
-<label>แพ็กเกจ<input id="plan_name" value="pro"></label><label>หมายเหตุ<input id="note" placeholder="ชื่อลูกค้า"></label>
+<label>แพ็กเกจ<input id="plan_name" value="pro"></label><label>คำนำหน้าคีย์<input id="prefix" value="GOATX" maxlength="12"></label><label>หมายเหตุ<input id="note" placeholder="ชื่อลูกค้า"></label>
 </div>
 <div class="row"><label><input type="checkbox" id="lifetime"> คีย์ถาวร</label><button id="gen" class="pri">สร้างคีย์</button><button id="copyNew">คัดลอกคีย์ที่สร้าง</button></div>
 <textarea id="out" rows="8" readonly></textarea>
@@ -44,19 +54,24 @@ textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px so
 </section>
 
 <section id="logs" class="box" hidden><table><thead><tr><th>เวลา</th><th>คีย์</th><th>เหตุการณ์</th><th>HWID</th></tr></thead><tbody id="logRows"></tbody></table></section>
-<section id="api" class="box" hidden>
-<p>API URL (ใส่ในโปรแกรม)</p><div class="row"><input id="apiUrl" readonly style="flex:1;min-width:220px"><button id="copyUrl">คัดลอก URL</button></div>
-<div class="row"><input id="apiName" placeholder="ชื่อ เช่น โปรแกรมหลัก" maxlength="60"><button id="apiCreate" class="pri">สร้าง API Key</button></div>
-<div class="row"><input id="apiNew" readonly placeholder="API Key ใหม่จะแสดงที่นี่ครั้งเดียว" style="flex:1;min-width:220px"><button id="copyApi">คัดลอก API Key</button></div>
-<table><thead><tr><th>ชื่อ</th><th>ขึ้นต้นด้วย</th><th>ใช้ล่าสุด</th><th></th></tr></thead><tbody id="apiRows"></tbody></table>
+<section id="programs" hidden>
+<div class="row"><input id="progName" placeholder="ชื่อโปรแกรมใหม่" maxlength="60"><button id="progAdd" class="pri">เพิ่มโปรแกรม</button></div>
+<div id="progList"></div>
 </section>
-</main>
+<section id="api" class="box" hidden>
+<p>ตรวจคีย์ (POST) <span class="mut">URL หลัก ไม่ต้องใช้ API Key ส่วน URL แยกโปรแกรมอยู่ในเมนูโปรแกรม</span></p><div class="row"><input id="url1" readonly style="flex:1;min-width:220px"><button id="copy1">คัดลอก</button></div>
+<p>สร้างคีย์ (POST) <span class="mut">ใช้กับบอตหรือร้านค้าของคุณ ห้ามใส่ในโปรแกรมที่แจกลูกค้า</span></p><div class="row"><input id="url2" readonly style="flex:1;min-width:220px"><button id="copy2">คัดลอก</button></div>
+<div class="row"><input id="apiName" placeholder="ชื่อ API Key" maxlength="60"><select id="scope"><option value="verify">ตรวจคีย์</option><option value="generate">สร้างคีย์</option></select><button id="apiCreate" class="pri">สร้าง API Key</button><span class="mut">ของโปรแกรมที่เลือกด้านซ้าย</span></div>
+<div class="row"><input id="apiNew" readonly placeholder="API Key ใหม่จะแสดงที่นี่ครั้งเดียว" style="flex:1;min-width:220px"><button id="copyApi">คัดลอก API Key</button></div>
+<table><thead><tr><th>ชื่อ</th><th>โปรแกรม</th><th>ประเภท</th><th>ขึ้นต้นด้วย</th><th>ใช้ล่าสุด</th><th></th></tr></thead><tbody id="apiRows"></tbody></table>
+</section>
+</main></div>
 <dialog id="dlg"></dialog>
 
 <script nonce="__NONCE__">
 const $ = id => document.getElementById(id);
-const PER = 50, NAMES = {all:"ทั้งหมด",unused:"ยังไม่ใช้",active:"ใช้งานอยู่",expired:"หมดอายุ",paused:"พัก",revoked:"ระงับ"};
-let items = [], filter = "all", page = 0, newKeys = "";
+const PER = 50, NAMES = {all:"ทั้งหมด",online:"ออนไลน์",soon:"ใกล้หมดอายุ",unused:"ยังไม่ใช้",active:"ใช้งานอยู่",expired:"หมดอายุ",paused:"พัก",revoked:"ระงับ"};
+let programs = [], items = [], filter = "all", page = 0, newKeys = "";
 const sel = new Set();
 const say = t => $("msg").textContent = t;
 function el(tag, text, attrs) { const e = document.createElement(tag); if (text != null) e.textContent = text; Object.assign(e, attrs || {}); return e; }
@@ -75,13 +90,51 @@ const hw = s => JSON.parse(s || "[]");
 async function copy(text) { if (!text) return say("ยังไม่มีคีย์ให้คัดลอก"); await navigator.clipboard.writeText(text); say("คัดลอกแล้ว"); }
 
 async function load() { items = (await api("/admin/keys")).items; for (const id of sel) if (!items.some(x => x.id === id)) sel.delete(id); render(); }
+const pid = () => Number($("prog").value) || null;
+const scoped = () => items.filter(x => $("prog").value === "" || x.program_id === pid());
+const progName = id => (programs.find(p => p.id === id) || {name:"ไม่ระบุ"}).name;
+async function loadPrograms() {
+  programs = (await api("/admin/programs")).items;
+  const keep = $("prog").value, opts = () => [new Option("ไม่ระบุโปรแกรม", "0"), ...programs.map(p => new Option(p.name, p.id))];
+  $("prog").replaceChildren(new Option("ทุกโปรแกรม", ""), ...opts()); $("prog").value = keep;
+  if ($("prog").selectedIndex < 0) $("prog").value = "";
+  $("moveTo").replaceChildren(new Option("ย้ายไป…", ""), ...opts());
+  $("progList").replaceChildren(...programs.map(p => {
+    const name = el("input", null, {value:p.name}), ver = el("input", null, {value:p.min_version, placeholder:"เวอร์ชันขั้นต่ำ"}),
+      note = el("input", null, {value:p.message, placeholder:"ข้อความถึงผู้ใช้"}), dl = el("input", null, {value:p.download_url, placeholder:"ลิงก์ดาวน์โหลด https://"}),
+      url = location.origin + "/client/verify/" + p.id, on = el("input", null, {type:"checkbox", checked:!!p.enabled});
+    const label = el("label", " เปิดใช้งาน"); label.prepend(on);
+    const box = el("div", null, {className:"box row"});
+    box.append(name, ver, note, dl, label, el("code", url), btn("คัดลอก URL", () => copy(url)), el("span", items.filter(x => x.program_id === p.id).length + " คีย์", {className:"mut"}),
+      btn("บันทึก", async () => { await api("/admin/programs", {id:p.id, name:name.value, min_version:ver.value, message:note.value, download_url:dl.value, enabled:on.checked}); await loadPrograms(); say("บันทึกแล้ว"); }, "pri"),
+      btn("ลบ", async () => { if (!confirm("ลบโปรแกรม " + p.name + " และ API Key ของโปรแกรมนี้?")) return; await api("/admin/programs/delete", {id:p.id}); await loadPrograms(); }, "del"));
+    return box;
+  }));
+}
+const isOn = x => !!x.last_seen && Date.now() - new Date(x.last_seen) < 6e5;
+const isSoon = x => x.status === "active" && !x.is_lifetime && new Date(x.expires_at) - Date.now() < 3 * 864e5;
+const match = (x, k) => k === "all" || (k === "online" ? isOn(x) : k === "soon" ? isSoon(x) : x.status === k);
+function home() {
+  const all = scoped();
+  $("stats").replaceChildren(...["all","active","online","soon","unused","expired"].map(k => { const c = el("div", NAMES[k], {className:"box"}); c.append(el("b", all.filter(x => match(x, k)).length)); return c; }));
+  const days = [...Array(7)].map((_, i) => { const d = new Date(Date.now() - (6 - i) * 864e5); return [d, all.filter(x => x.activated_at && new Date(x.activated_at).toDateString() === d.toDateString()).length]; });
+  const max = Math.max(1, ...days.map(d => d[1]));
+  $("bars").replaceChildren(...days.map(([d, n]) => { const c = el("div", n), bar = el("i"); bar.style.height = n / max * 80 + "px"; c.append(bar, el("span", d.getDate() + "/" + (d.getMonth() + 1))); return c; }));
+  $("soon").replaceChildren(...all.filter(isSoon).slice(0, 20).map(x => { const tr = el("tr"); [x.key_value, x.note || "-", when(x.expires_at)].forEach(v => tr.append(el("td", v))); return tr; }));
+}
+async function loadBanned() {
+  $("banRows").replaceChildren(...(await api("/admin/banned")).items.map(b => {
+    const tr = el("tr"); [b.hwid, b.reason || "-", when(b.created_at)].forEach(v => tr.append(el("td", v)));
+    const td = el("td"); td.append(btn("ปลดแบน", async () => { await api("/admin/banned", {hwid:b.hwid, banned:false}); await loadBanned(); })); tr.append(td); return tr;
+  }));
+}
 function shown() {
   const q = $("q").value.trim().toLowerCase();
-  return items.filter(x => (filter === "all" || x.status === filter) && (!q || [x.key_value, x.note, x.bound_hwids].join(" ").toLowerCase().includes(q)));
+  return scoped().filter(x => match(x, filter) && (!q || [x.key_value, x.note, x.bound_hwids].join(" ").toLowerCase().includes(q)));
 }
 function render() {
   $("filters").replaceChildren(...Object.entries(NAMES).map(([k, n]) => {
-    const b = btn(n + " " + items.filter(x => k === "all" || x.status === k).length, () => { filter = k; page = 0; sel.clear(); render(); });
+    const b = btn(n + " " + scoped().filter(x => match(x, k)).length, () => { filter = k; page = 0; sel.clear(); render(); });
     b.setAttribute("aria-pressed", k === filter); return b;
   }));
   const list = shown(), pages = Math.max(1, Math.ceil(list.length / PER));
@@ -89,7 +142,7 @@ function render() {
   $("rows").replaceChildren(...list.slice(page * PER, (page + 1) * PER).map(x => {
     const tr = el("tr"), td = (...c) => { const d = el("td"); d.append(...c); tr.append(d); };
     td(el("input", null, {type:"checkbox", checked:sel.has(x.id), onchange:e => { e.target.checked ? sel.add(x.id) : sel.delete(x.id); count(); }}));
-    td(el("b", x.key_value || x.key_prefix)); td(NAMES[x.status] || x.status); td(age(x)); td(hw(x.bound_hwids).length + "/" + x.max_devices); td(x.note || "-");
+    const name = el("b", x.key_value || x.key_prefix); td(name, el("div", progName(x.program_id), {className:"mut"})); td((NAMES[x.status] || x.status) + (isOn(x) ? " 🟢" : ""));  td(age(x)); td(hw(x.bound_hwids).length + "/" + x.max_devices); td(x.note || "-");
     td(btn("คัดลอก", () => copy(x.key_value)), " ", btn("จัดการ", () => { detail(x.id); $("dlg").showModal(); }));
     return tr;
   }));
@@ -121,7 +174,7 @@ function detail(id) {
   const err = el("div", $("msg").textContent, {className:"mut"});
   const devices = [...hw(x.bound_hwids).map(h => [h, false]), ...hw(x.blacklist_hwids).map(h => [h, true])];
   d.replaceChildren(
-    el("h3", x.key_value), el("p", NAMES[x.status] + ", " + age(x) + ", รี HWID " + x.hwid_resets_used + "/" + x.hwid_resets_limit, {className:"mut"}), err,
+    el("h3", x.key_value), el("p", NAMES[x.status] + ", " + age(x) + ", รี HWID " + x.hwid_resets_used + "/" + x.hwid_resets_limit + (x.last_seen ? ", ใช้ล่าสุด " + when(x.last_seen) + " เวอร์ชัน " + x.app_version : ""), {className:"mut"}), err,
     row("หมายเหตุ", note, "เครื่อง", dev, btn("บันทึก", async () => { await api("/admin/keys/update", {id, note:note.value, max_devices:+dev.value}); await refresh(); say("บันทึกแล้ว"); }, "pri")),
     row(btn("ต่ออายุ", async () => { const n = +prompt("เพิ่มกี่วัน?", "7"); if (n > 0) await act("extend_1d", {add_seconds:Math.round(n * 86400)}); }),
       btn("ทำเป็นถาวร", async () => { if (confirm("เปลี่ยนเป็นคีย์ถาวร?")) await act("make_lifetime"); }),
@@ -135,27 +188,58 @@ function detail(id) {
 
 async function loadApi() {
   $("apiRows").replaceChildren(...(await api("/admin/apikeys")).items.map(k => {
-    const tr = el("tr"); [k.name, k.prefix + "…", k.last_used ? when(k.last_used) : "ยังไม่เคย"].forEach(v => tr.append(el("td", v)));
+    const tr = el("tr"); [k.name, progName(k.program_id), k.scope === "generate" ? "สร้างคีย์" : "ตรวจคีย์", k.prefix + "…", k.last_used ? when(k.last_used) : "ยังไม่เคย"].forEach(v => tr.append(el("td", v)));
     const td = el("td"); td.append(btn("ลบ", async () => { if (!confirm("ลบ API Key นี้? โปรแกรมที่ใช้อยู่จะเชื่อมต่อไม่ได้")) return; await api("/admin/apikeys/delete", {id:k.id}); await loadApi(); }, "del"));
     tr.append(td); return tr;
   }));
 }
-$("apiUrl").value = location.origin + "/api/v1/verify";
-$("copyUrl").onclick = () => run(() => copy($("apiUrl").value));
+$("url1").value = location.origin + "/client/verify"; $("url2").value = location.origin + "/api/v1/keys";
+$("copy1").onclick = () => run(() => copy($("url1").value)); $("copy2").onclick = () => run(() => copy($("url2").value));
+$("prog").onchange = () => { sel.clear(); page = 0; render(); home(); };
+$("banAdd").onclick = () => run(async () => { await api("/admin/banned", {hwid:$("banHwid").value, reason:$("banReason").value}); $("banHwid").value = ""; await loadBanned(); });
+for (const [id, action, label] of [["pauseSel","pause","พัก"],["resumeSel","resume","เปิดใช้"],["resetSel","reset_hwid","รีเซ็ต HWID"]]) $(id).onclick = () => run(async () => {
+  if (!sel.size || !confirm(label + " " + sel.size + " คีย์?")) return;
+  let skipped = 0;
+  for (const i of sel) try { await api("/admin/keys/action", {id:i, action}); } catch (e) { skipped++; }
+  await load(); say(label + "แล้ว" + (skipped ? " ข้าม " + skipped + " คีย์" : ""));
+});
+$("progAdd").onclick = () => run(async () => { await api("/admin/programs", {name:$("progName").value}); $("progName").value = ""; await loadPrograms(); });
+$("moveTo").onchange = e => run(async () => {
+  const v = e.target.value; e.target.value = ""; const ids = [...sel];
+  if (!ids.length) return say("ยังไม่ได้เลือกคีย์");
+  if (!confirm("ย้าย " + ids.length + " คีย์? โปรแกรมเดิมจะใช้คีย์เหล่านี้ไม่ได้")) return;
+  for (let i = 0; i < ids.length; i += 500) await api("/admin/keys/move", {ids:ids.slice(i, i + 500), program_id:Number(v) || null});
+  sel.clear(); await load(); say("ย้ายแล้ว");
+});
+$("extendSel").onclick = () => run(async () => {
+  const n = +prompt("เพิ่มกี่วันให้ " + sel.size + " คีย์? (ข้ามคีย์ถาวร)", "7"); if (!(n > 0)) return;
+  for (const x of items.filter(x => sel.has(x.id) && !x.is_lifetime)) await api("/admin/keys/action", {id:x.id, action:"extend_1d", add_seconds:Math.round(n * 86400)});
+  await load(); say("ต่ออายุแล้ว");
+});
+$("csv").onclick = () => {
+  const cell = v => '"' + String(v ?? "").replace(/^[=+\-@]/, "'$&").replaceAll('"', '""') + '"';
+  const rows = [["key","program","status","expires","note"], ...shown().map(x => [x.key_value, progName(x.program_id), x.status, age(x), x.note])];
+  const url = URL.createObjectURL(new Blob(["\ufeff" + rows.map(r => r.map(cell).join(",")).join("\n")], {type:"text/csv"}));
+  el("a", null, {href:url, download:"keys.csv"}).click(); URL.revokeObjectURL(url);
+};
 $("copyApi").onclick = () => run(() => copy($("apiNew").value));
 $("apiCreate").onclick = () => run(async () => {
-  const name = $("apiName").value.trim(); if (!name) return say("ใส่ชื่อก่อน");
-  $("apiNew").value = (await api("/admin/apikeys", {name})).api_key; await loadApi(); say("สร้างแล้ว คัดลอกเก็บไว้ตอนนี้");
+  const name = $("apiName").value.trim(); if (!name || !pid()) return say("ใส่ชื่อ และเลือกโปรแกรมทางซ้ายก่อน");
+  $("apiNew").value = (await api("/admin/apikeys", {name, program_id:pid(), scope:$("scope").value})).api_key; await loadApi(); say("สร้างแล้ว คัดลอกเก็บไว้ตอนนี้");
 });
 async function tab(name) {
+  await loadPrograms(); $("title").textContent = [...$("tabs").children].find(b => b.dataset.tab === name).textContent;
   if (name === "api") await loadApi();
   for (const s of document.querySelectorAll("section")) s.hidden = s.id !== name;
   for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === name);
   if (name === "keys") await load();
+  if (name === "home") { await load(); home(); }
+  if (name === "banned") await loadBanned();
+  if (name === "programs") { await load(); await loadPrograms(); }
   if (name === "logs") $("logRows").replaceChildren(...(await api("/admin/logs")).items.map(l => {
     const tr = el("tr"); [when(l.created_at), l.key_prefix, l.event_type, l.hwid || "-"].forEach(v => tr.append(el("td", v))); return tr; }));
 }
-for (const [k, n] of [["keys","รายการคีย์"],["create","สร้างคีย์"],["backup","สำรองข้อมูล"],["logs","ประวัติ"],["api","API"]]) {
+for (const [k, n] of [["home","ภาพรวม"],["keys","รายการคีย์"],["banned","เครื่องที่แบน"],["programs","โปรแกรม"],["create","สร้างคีย์"],["backup","สำรองข้อมูล"],["logs","ประวัติ"],["api","API"]]) {
   const b = btn(n, () => tab(k)); b.dataset.tab = k; $("tabs").append(b);
 }
 $("q").oninput = () => { page = 0; sel.clear(); render(); };
@@ -171,7 +255,7 @@ $("revokeSel").onclick = () => run(async () => {
   await load(); say("ระงับแล้ว");
 });
 $("gen").onclick = () => run(async () => {
-  const body = {lifetime:$("lifetime").checked, plan_name:$("plan_name").value, note:$("note").value};
+  const body = {prefix:$("prefix").value, program_id:pid(), lifetime:$("lifetime").checked, plan_name:$("plan_name").value, note:$("note").value};
   for (const k of ["days","hours","minutes","count","max_devices","hwid_resets_limit"]) body[k] = Number($(k).value);
   $("gen").disabled = true;
   try { const d = await api("/admin/keys/generate", body); newKeys = d.keys.map(k => k.key).join("\n"); $("out").value = newKeys; say("สร้างแล้ว " + d.keys.length + " คีย์"); }
@@ -189,8 +273,8 @@ $("file").onchange = e => run(async () => {
   let data = JSON.parse(await f.text()); data = data.snapshot || data;
   const list = data.licenses || []; let n = 0;
   if (!list.length) return say("ไม่พบคีย์ในไฟล์");
-  for (let i = 0; i < list.length; i += 500) { n += (await api("/admin/backup/import", {snapshot:{licenses:list.slice(i, i + 500)}})).imported; say("กู้คืนแล้ว " + n + "/" + list.length + " คีย์"); }
+  for (let i = 0; i < list.length; i += 500) { n += (await api("/admin/backup/import", {snapshot:{programs:data.programs || [], licenses:list.slice(i, i + 500)}})).imported; say("กู้คืนแล้ว " + n + "/" + list.length + " คีย์"); }
 });
 $("logout").onclick = async () => { await fetch("/auth/logout", {method:"POST"}); location.reload(); };
-run(() => tab("keys"));
+run(() => tab("home"));
 </script></body></html>
