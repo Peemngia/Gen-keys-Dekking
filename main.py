@@ -590,12 +590,12 @@ def ban_device(req: BanDeviceReq):
         add_log(conn, "-", "ban_all" if req.banned else "unban_all", req.hwid)
     return {"ok": True}
 
-# URL เดิมของโปรแกรม: ใช้ได้กับคีย์ทุกโปรแกรม
+# URL ไม่ระบุโปรแกรม: รับเฉพาะคีย์ที่ไม่ได้อยู่ในโปรแกรมใด
 @app.post("/client/verify")
 def client_verify(req: VerifyReq, request: Request):
     if os.getenv("REQUIRE_API_KEY") == "1":
         return verify_license(req, require_api_key(request, "verify"))
-    return verify_license(req, None, any_program=True)
+    return verify_license(req, None)
 
 # URL แยกโปรแกรม: รับเฉพาะคีย์ของโปรแกรมนั้น
 @app.post("/client/verify/{program_id}")
@@ -607,7 +607,7 @@ def client_verify_program(program_id: int, req: VerifyReq, request: Request):
 def version_tuple(text: str):
     return ([int(n) for n in re.findall(r"\d+", text)] + [0, 0, 0, 0])[:4]
 
-def verify_license(req: VerifyReq, program_id: Optional[int], any_program: bool = False):
+def verify_license(req: VerifyReq, program_id: Optional[int]):
     raw_key, hwid = req.key.strip(), req.hwid.strip()
     if not raw_key or not hwid:
         raise HTTPException(status_code=400, detail="Missing key or hwid")
@@ -615,7 +615,7 @@ def verify_license(req: VerifyReq, program_id: Optional[int], any_program: bool 
     now = datetime.now(timezone.utc)
     with db() as conn:
         row = conn.execute("SELECT * FROM licenses WHERE key_hash = ? FOR UPDATE", (kh,)).fetchone()
-        if not row or (not any_program and row["program_id"] != program_id):
+        if not row or row["program_id"] != program_id:
             return {"valid": False, "reason": "invalid_key"}
         program_id = row["program_id"]
         program = conn.execute("SELECT * FROM programs WHERE id = ?", (program_id,)).fetchone() if program_id else None

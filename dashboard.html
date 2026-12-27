@@ -59,7 +59,7 @@ textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px so
 <div id="progList"></div>
 </section>
 <section id="api" class="box" hidden>
-<p>ตรวจคีย์ (POST) <span class="mut">URL หลัก ไม่ต้องใช้ API Key ส่วน URL แยกโปรแกรมอยู่ในเมนูโปรแกรม</span></p><div class="row"><input id="url1" readonly style="flex:1;min-width:220px"><button id="copy1">คัดลอก</button></div>
+<p>ตรวจคีย์ (POST) <span class="mut">URL นี้ใช้ได้กับคีย์ที่ไม่ระบุโปรแกรมเท่านั้น คีย์ของโปรแกรมให้คัดลอก URL จากเมนูโปรแกรม</span></p><div class="row"><input id="url1" readonly style="flex:1;min-width:220px"><button id="copy1">คัดลอก</button></div>
 <p>สร้างคีย์ (POST) <span class="mut">ใช้กับบอตหรือร้านค้าของคุณ ห้ามใส่ในโปรแกรมที่แจกลูกค้า</span></p><div class="row"><input id="url2" readonly style="flex:1;min-width:220px"><button id="copy2">คัดลอก</button></div>
 <div class="row"><input id="apiName" placeholder="ชื่อ API Key" maxlength="60"><select id="scope"><option value="verify">ตรวจคีย์</option><option value="generate">สร้างคีย์</option></select><button id="apiCreate" class="pri">สร้าง API Key</button><span class="mut">ของโปรแกรมที่เลือกด้านซ้าย</span></div>
 <div class="row"><input id="apiNew" readonly placeholder="API Key ใหม่จะแสดงที่นี่ครั้งเดียว" style="flex:1;min-width:220px"><button id="copyApi">คัดลอก API Key</button></div>
@@ -257,6 +257,7 @@ $("revokeSel").onclick = () => run(async () => {
 $("gen").onclick = () => run(async () => {
   const body = {prefix:$("prefix").value, program_id:pid(), lifetime:$("lifetime").checked, plan_name:$("plan_name").value, note:$("note").value};
   for (const k of ["days","hours","minutes","count","max_devices","hwid_resets_limit"]) body[k] = Number($(k).value);
+  if (programs.length && $("prog").value === "") return say("เลือกโปรแกรมที่ช่องซ้ายบนก่อนสร้างคีย์");
   $("gen").disabled = true;
   try { const d = await api("/admin/keys/generate", body); newKeys = d.keys.map(k => k.key).join("\n"); $("out").value = newKeys; say("สร้างแล้ว " + d.keys.length + " คีย์"); }
   finally { $("gen").disabled = false; }
