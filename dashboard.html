@@ -22,8 +22,10 @@ textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px so
 #msg{min-height:22px;color:var(--acc);white-space:pre-wrap}.mut{color:var(--mut)}code{background:var(--in);padding:2px 6px;border-radius:5px}
 @media(max-width:760px){.app{display:block}aside{border-right:0;border-bottom:1px solid var(--line)}nav{flex-direction:row;overflow:auto}nav button{white-space:nowrap}main{padding:14px}}
 .stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:14px}.stats b{display:block;font-size:26px}.bars{display:flex;gap:8px;align-items:flex-end;height:130px}.bars div{flex:1;text-align:center;color:var(--mut);font-size:12px}.bars i{display:block;background:var(--acc);border-radius:4px 4px 0 0}
+tr.group td{background:var(--in);color:var(--acc);font-weight:700;cursor:pointer}
+#groups [aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#000;font-weight:700}
 </style></head><body>
-<div class="app"><aside><div class="brand">GOATX <span>Studio</span></div><label>โปรแกรม<select id="prog" style="width:100%"></select></label><nav id="tabs"></nav><button id="logout">ออกจากระบบ</button></aside>
+<div class="app"><aside><div class="brand">GOATX <span>Studio</span></div><label>โปรแกรม<select id="prog" style="width:100%"></select></label><nav id="tabs"></nav><button id="logoutAll">ออกจากระบบทุกเครื่อง</button><button id="logout">ออกจากระบบ</button></aside>
 <main>
 <h2 id="title"></h2>
 <div id="msg" role="status"></div>
@@ -31,20 +33,21 @@ textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px so
 <section id="home" hidden><div class="stats" id="stats"></div><div class="box row" style="display:block"><p>เปิดใช้คีย์ใหม่ 7 วันล่าสุด</p><div class="bars" id="bars"></div></div><div class="box"><table><thead><tr><th>ใกล้หมดอายุ (3 วัน)</th><th>หมายเหตุ</th><th>หมดอายุ</th></tr></thead><tbody id="soon"></tbody></table></div></section>
 <section id="banned" class="box" hidden><div class="row"><input id="banHwid" placeholder="HWID ที่จะแบนจากทุกคีย์" style="flex:1"><input id="banReason" placeholder="เหตุผล"><button id="banAdd" class="del">แบนเครื่อง</button></div><table><thead><tr><th>HWID</th><th>เหตุผล</th><th>เมื่อ</th><th></th></tr></thead><tbody id="banRows"></tbody></table></section>
 <section id="keys" hidden>
-<div class="row" id="filters"></div>
-<div class="row"><input id="q" placeholder="ค้นหาคีย์ หมายเหตุ หรือ HWID" style="flex:1;min-width:200px"><button id="reload">รีเฟรช</button></div>
-<div class="row"><span id="selCount" class="mut"></span><button id="copySel">คัดลอกคีย์</button><button id="revokeSel">ระงับ</button><button id="extendSel">ต่ออายุ</button><select id="moveTo" aria-label="ย้ายไปโปรแกรม"></select><button id="pauseSel">พัก</button><button id="resumeSel">เปิดใช้</button><button id="resetSel">รีเซ็ต HWID</button><button id="csv">ส่งออก CSV</button><button id="delSel" class="del">ลบคีย์ที่เลือก</button></div>
+<div class="row" id="groups"></div><div class="row" id="filters"></div>
+<div class="row"><input id="q" placeholder="ค้นหาคีย์ หมายเหตุ หรือ HWID" style="flex:1;min-width:200px"><button id="reload">รีเฟรช</button><label><input type="checkbox" id="auto"> รีเฟรชอัตโนมัติ</label></div>
+<div class="row"><span id="selCount" class="mut"></span><button id="copySel">คัดลอกคีย์</button><button id="revokeSel">ระงับ</button><button id="extendSel">ต่ออายุ</button><select id="moveTo" aria-label="ย้ายไปโปรแกรม"></select><button id="pauseSel">พัก</button><button id="resumeSel">เปิดใช้</button><button id="resetSel">รีเซ็ต HWID</button><button id="noteSel">ตั้งหมายเหตุ</button><button id="delExpired" class="del">ลบคีย์หมดอายุ</button><button id="csv">ส่งออก CSV</button><button id="delSel" class="del">ลบคีย์ที่เลือก</button></div>
 <div class="box"><table><thead><tr><th><input type="checkbox" id="all" aria-label="เลือกทั้งหมด"></th><th>คีย์</th><th>สถานะ</th><th>อายุ / หมดอายุ</th><th>เครื่อง</th><th>หมายเหตุ</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
 <div class="row" style="margin-top:10px"><button id="prev">ก่อนหน้า</button><span id="page" class="mut"></span><button id="next">ถัดไป</button></div>
 </section>
 
 <section id="create" class="box" hidden>
+<div class="row">ตั้งเวลาเร็ว<button data-d="1">1 วัน</button><button data-d="3">3 วัน</button><button data-d="7">7 วัน</button><button data-d="30">30 วัน</button><button data-d="90">90 วัน</button><button data-d="365">1 ปี</button><button data-d="0">ถาวร</button></div>
 <div class="form">
 <label>วัน<input id="days" type="number" value="7" min="0"></label><label>ชั่วโมง<input id="hours" type="number" value="0" min="0"></label><label>นาที<input id="minutes" type="number" value="0" min="0"></label>
 <label>จำนวนคีย์<input id="count" type="number" value="1" min="1" max="1000"></label><label>เครื่องต่อคีย์<input id="max_devices" type="number" value="1" min="1" max="20"></label><label>โควตารี HWID<input id="hwid_resets_limit" type="number" value="3" min="0"></label>
 <label>แพ็กเกจ<input id="plan_name" value="pro"></label><label>คำนำหน้าคีย์<input id="prefix" value="GOATX" maxlength="12"></label><label>หมายเหตุ<input id="note" placeholder="ชื่อลูกค้า"></label>
 </div>
-<div class="row"><label><input type="checkbox" id="lifetime"> คีย์ถาวร</label><button id="gen" class="pri">สร้างคีย์</button><button id="copyNew">คัดลอกคีย์ที่สร้าง</button></div>
+<div class="row"><label><input type="checkbox" id="lifetime"> คีย์ถาวร</label><button id="gen" class="pri">สร้างคีย์</button><button id="copyNew">คัดลอกคีย์ที่สร้าง</button><button id="txtNew">โหลดเป็น .txt</button></div>
 <textarea id="out" rows="8" readonly></textarea>
 </section>
 
@@ -53,7 +56,7 @@ textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px so
 <p class="mut">การกู้คืนจะเขียนทับคีย์ที่ซ้ำกัน และคีย์ที่ลบไปแล้วจะกลับมาถ้าอยู่ในไฟล์</p>
 </section>
 
-<section id="logs" class="box" hidden><table><thead><tr><th>เวลา</th><th>คีย์</th><th>เหตุการณ์</th><th>HWID</th></tr></thead><tbody id="logRows"></tbody></table></section>
+<section id="logs" class="box" hidden><div class="row"><input id="logQ" placeholder="ค้นหาคีย์ HWID หรือ IP" style="flex:1"><select id="logType"><option value="">ทุกเหตุการณ์</option><option value="bind">ผูกเครื่องใหม่</option><option value="reject">ถูกปฏิเสธ</option><option value="generate">สร้างคีย์</option><option value="delete">ลบ</option></select><button id="logCsv">ส่งออก CSV</button></div><table><thead><tr><th>เวลา</th><th>คีย์</th><th>เหตุการณ์</th><th>HWID</th><th>รายละเอียด</th></tr></thead><tbody id="logRows"></tbody></table></section>
 <section id="programs" hidden>
 <div class="row"><input id="progName" placeholder="ชื่อโปรแกรมใหม่" maxlength="60"><button id="progAdd" class="pri">เพิ่มโปรแกรม</button></div>
 <div id="progList"></div>
@@ -71,6 +74,7 @@ textarea{width:100%}dialog{background:var(--card);color:var(--txt);border:1px so
 <script nonce="__NONCE__">
 const $ = id => document.getElementById(id);
 const PER = 50, NAMES = {all:"ทั้งหมด",online:"ออนไลน์",soon:"ใกล้หมดอายุ",unused:"ยังไม่ใช้",active:"ใช้งานอยู่",expired:"หมดอายุ",paused:"พัก",revoked:"ระงับ"};
+const closed = new Set();
 let programs = [], items = [], filter = "all", page = 0, newKeys = "";
 const sel = new Set();
 const say = t => $("msg").textContent = t;
@@ -128,6 +132,7 @@ async function loadBanned() {
     const td = el("td"); td.append(btn("ปลดแบน", async () => { await api("/admin/banned", {hwid:b.hwid, banned:false}); await loadBanned(); })); tr.append(td); return tr;
   }));
 }
+const folded = x => $("prog").value === "" && !$("q").value && closed.has(x.program_id);
 function shown() {
   const q = $("q").value.trim().toLowerCase();
   return scoped().filter(x => match(x, filter) && (!q || [x.key_value, x.note, x.bound_hwids].join(" ").toLowerCase().includes(q)));
@@ -137,7 +142,14 @@ function render() {
     const b = btn(n + " " + scoped().filter(x => match(x, k)).length, () => { filter = k; page = 0; sel.clear(); render(); });
     b.setAttribute("aria-pressed", k === filter); return b;
   }));
-  const list = shown(), pages = Math.max(1, Math.ceil(list.length / PER));
+  const order = id => id == null ? programs.length : programs.findIndex(p => p.id === id);
+  const all = shown().sort((a, b) => order(a.program_id) - order(b.program_id));
+  $("groups").replaceChildren(...[["", "ทุกโปรแกรม"], ...programs.map(p => [String(p.id), p.name]), ["0", "ไม่ระบุโปรแกรม"]].map(([v, n]) => {
+    const b = btn(n + " (" + items.filter(x => v === "" || x.program_id === (Number(v) || null)).length + ")", () => { $("prog").value = v; $("prog").onchange(); });
+    b.setAttribute("aria-pressed", $("prog").value === v); return b;
+  }));
+  // หมวดที่พับอยู่จะไม่แสดงแถว (เฉพาะมุมมองทุกโปรแกรม)
+  const list = all.filter(x => !folded(x)), pages = Math.max(1, Math.ceil(list.length / PER));
   page = Math.min(page, pages - 1);
   $("rows").replaceChildren(...list.slice(page * PER, (page + 1) * PER).map(x => {
     const tr = el("tr"), td = (...c) => { const d = el("td"); d.append(...c); tr.append(d); };
@@ -146,8 +158,19 @@ function render() {
     td(btn("คัดลอก", () => copy(x.key_value)), " ", btn("จัดการ", () => { detail(x.id); $("dlg").showModal(); }));
     return tr;
   }));
-  if (!list.length) { const tr = el("tr"); tr.append(el("td", "ไม่พบคีย์", {colSpan:7})); $("rows").append(tr); }
-  $("page").textContent = "หน้า " + (page + 1) + "/" + pages + " (" + list.length + " คีย์)";
+  if ($("prog").value === "") {
+    const rows = [...$("rows").children], ids = [...new Set(all.map(x => x.program_id))];
+    const visible = list.slice(page * PER, (page + 1) * PER);
+    for (const id of ids) {
+      const tr = el("tr", null, {className:"group", onclick:() => { closed.has(id) ? closed.delete(id) : closed.add(id); sel.clear(); render(); }});
+      tr.append(el("td", (folded({program_id:id}) ? "▸ " : "▾ ") + progName(id) + " (" + all.filter(x => x.program_id === id).length + " คีย์)", {colSpan:7}));
+      const first = visible.findIndex(x => x.program_id === id);
+      if (first >= 0) $("rows").insertBefore(tr, rows[first]);
+      else if (folded({program_id:id})) $("rows").append(tr);
+    }
+  }
+  if (!all.length) { const tr = el("tr"); tr.append(el("td", "ไม่พบคีย์", {colSpan:7})); $("rows").append(tr); }
+  $("page").textContent = "หน้า " + (page + 1) + "/" + pages + " (" + all.length + " คีย์)";
   $("all").checked = list.length > 0 && list.every(x => sel.has(x.id));
   count();
 }
@@ -174,7 +197,7 @@ function detail(id) {
   const err = el("div", $("msg").textContent, {className:"mut"});
   const devices = [...hw(x.bound_hwids).map(h => [h, false]), ...hw(x.blacklist_hwids).map(h => [h, true])];
   d.replaceChildren(
-    el("h3", x.key_value), el("p", NAMES[x.status] + ", " + age(x) + ", รี HWID " + x.hwid_resets_used + "/" + x.hwid_resets_limit + (x.last_seen ? ", ใช้ล่าสุด " + when(x.last_seen) + " เวอร์ชัน " + x.app_version : ""), {className:"mut"}), err,
+    el("h3", x.key_value), el("p", NAMES[x.status] + ", " + age(x) + ", รี HWID " + x.hwid_resets_used + "/" + x.hwid_resets_limit + (x.last_seen ? ", ใช้ล่าสุด " + when(x.last_seen) + " เวอร์ชัน " + x.app_version + " IP " + (x.last_ip || "-") : ""), {className:"mut"}), err,
     row("หมายเหตุ", note, "เครื่อง", dev, btn("บันทึก", async () => { await api("/admin/keys/update", {id, note:note.value, max_devices:+dev.value}); await refresh(); say("บันทึกแล้ว"); }, "pri")),
     row(btn("ต่ออายุ", async () => { const n = +prompt("เพิ่มกี่วัน?", "7"); if (n > 0) await act("extend_1d", {add_seconds:Math.round(n * 86400)}); }),
       btn("ทำเป็นถาวร", async () => { if (confirm("เปลี่ยนเป็นคีย์ถาวร?")) await act("make_lifetime"); }),
@@ -227,6 +250,12 @@ $("apiCreate").onclick = () => run(async () => {
   const name = $("apiName").value.trim(); if (!name || !pid()) return say("ใส่ชื่อ และเลือกโปรแกรมทางซ้ายก่อน");
   $("apiNew").value = (await api("/admin/apikeys", {name, program_id:pid(), scope:$("scope").value})).api_key; await loadApi(); say("สร้างแล้ว คัดลอกเก็บไว้ตอนนี้");
 });
+let logs = [];
+const logShown = () => logs.filter(l => (!$("logType").value || l.event_type === $("logType").value) && [l.key_prefix, l.hwid, l.detail].join(" ").toLowerCase().includes($("logQ").value.toLowerCase()));
+const logCells = l => [when(l.created_at), l.key_prefix, l.event_type, l.hwid || "-", l.detail || "-"];
+function showLogs() { $("logRows").replaceChildren(...logShown().map(l => { const tr = el("tr"); logCells(l).forEach(v => tr.append(el("td", v))); return tr; })); }
+function saveFile(name, text, type) { const url = URL.createObjectURL(new Blob([text], {type})); el("a", null, {href:url, download:name}).click(); URL.revokeObjectURL(url); }
+const toCsv = rows => "\ufeff" + rows.map(r => r.map(v => '"' + String(v ?? "").replace(/^[=+\-@]/, "'$&").replaceAll('"', '""') + '"').join(",")).join("\n");
 async function tab(name) {
   await loadPrograms(); $("title").textContent = [...$("tabs").children].find(b => b.dataset.tab === name).textContent;
   if (name === "api") await loadApi();
@@ -236,8 +265,7 @@ async function tab(name) {
   if (name === "home") { await load(); home(); }
   if (name === "banned") await loadBanned();
   if (name === "programs") { await load(); await loadPrograms(); }
-  if (name === "logs") $("logRows").replaceChildren(...(await api("/admin/logs")).items.map(l => {
-    const tr = el("tr"); [when(l.created_at), l.key_prefix, l.event_type, l.hwid || "-"].forEach(v => tr.append(el("td", v))); return tr; }));
+  if (name === "logs") { logs = (await api("/admin/logs")).items; showLogs(); }
 }
 for (const [k, n] of [["home","ภาพรวม"],["keys","รายการคีย์"],["banned","เครื่องที่แบน"],["programs","โปรแกรม"],["create","สร้างคีย์"],["backup","สำรองข้อมูล"],["logs","ประวัติ"],["api","API"]]) {
   const b = btn(n, () => tab(k)); b.dataset.tab = k; $("tabs").append(b);
@@ -246,7 +274,7 @@ $("q").oninput = () => { page = 0; sel.clear(); render(); };
 $("reload").onclick = () => run(load);
 $("prev").onclick = () => { page = Math.max(0, page - 1); render(); };
 $("next").onclick = () => { page++; render(); };
-$("all").onchange = e => { sel.clear(); if (e.target.checked) shown().forEach(x => sel.add(x.id)); render(); };
+$("all").onchange = e => { sel.clear(); if (e.target.checked) shown().filter(x => !folded(x)).forEach(x => sel.add(x.id)); render(); };
 $("copySel").onclick = () => run(() => copy(items.filter(x => sel.has(x.id)).map(x => x.key_value).join("\n")));
 $("delSel").onclick = () => run(() => remove([...sel]));
 $("revokeSel").onclick = () => run(async () => {
@@ -277,5 +305,18 @@ $("file").onchange = e => run(async () => {
   for (let i = 0; i < list.length; i += 500) { n += (await api("/admin/backup/import", {snapshot:{programs:data.programs || [], licenses:list.slice(i, i + 500)}})).imported; say("กู้คืนแล้ว " + n + "/" + list.length + " คีย์"); }
 });
 $("logout").onclick = async () => { await fetch("/auth/logout", {method:"POST"}); location.reload(); };
+$("logQ").oninput = showLogs; $("logType").onchange = showLogs;
+$("logCsv").onclick = () => saveFile("logs.csv", toCsv([["time","key","event","hwid","detail"], ...logShown().map(logCells)]), "text/csv");
+$("txtNew").onclick = () => newKeys ? saveFile("keys.txt", newKeys, "text/plain") : say("ยังไม่มีคีย์ที่สร้าง");
+for (const b of document.querySelectorAll("[data-d]")) b.onclick = () => { const d = Number(b.dataset.d); $("lifetime").checked = !d; $("days").value = d || 7; $("hours").value = 0; $("minutes").value = 0; say("เลือก " + b.textContent); };
+$("noteSel").onclick = () => run(async () => {
+  if (!sel.size) return say("ยังไม่ได้เลือกคีย์");
+  const note = prompt("หมายเหตุสำหรับ " + sel.size + " คีย์"); if (note === null) return;
+  for (const x of items.filter(x => sel.has(x.id))) await api("/admin/keys/update", {id:x.id, note, max_devices:x.max_devices});
+  await load(); say("บันทึกแล้ว");
+});
+$("delExpired").onclick = () => run(() => remove(scoped().filter(x => x.status === "expired").map(x => x.id)));
+setInterval(() => { if ($("auto").checked && !document.hidden && !$("keys").hidden && !$("dlg").open) run(load); }, 30000);
+$("logoutAll").onclick = () => run(async () => { if (!confirm("ออกจากระบบแอดมินทุกเครื่อง?")) return; await api("/admin/logout-all", {}); location.reload(); });
 run(() => tab("home"));
 </script></body></html>

@@ -7,6 +7,7 @@ from psycopg.rows import dict_row
 import json
 import logging
 import re
+import urllib.request
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -136,9 +137,10 @@ def init_db():
             )
         """)
         conn.execute("ALTER TABLE licenses ADD COLUMN IF NOT EXISTS program_id BIGINT")
-        for col in ("paused_at", "last_seen", "app_version"):
+        for col in ("paused_at", "last_seen", "app_version", "last_ip"):
             conn.execute(f"ALTER TABLE licenses ADD COLUMN IF NOT EXISTS {col} TEXT")
         conn.execute("ALTER TABLE programs ADD COLUMN IF NOT EXISTS download_url TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE TABLE IF NOT EXISTS verify_fails (t DOUBLE PRECISION NOT NULL, ip TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS banned_hwids (hwid TEXT PRIMARY KEY, reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
         conn.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS program_id BIGINT")
         conn.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT 'verify'")
@@ -467,10 +469,16 @@ def ban_hwid(req: BanReq):
         add_log(conn, row["key_prefix"], "ban" if req.banned else "unban", req.hwid)
     return {"ok": True}
 
+@admin.post("/logout-all")
+def logout_all():
+    with db() as conn:
+        conn.execute("DELETE FROM admin_sessions")
+    return {"ok": True}
+
 @admin.get("/logs")
 def list_logs():
     with db() as conn:
-        rows = conn.execute("SELECT * FROM logs ORDER BY id DESC LIMIT 200").fetchall()
+        rows = conn.execute("SELECT * FROM logs ORDER BY id DESC LIMIT 1000").fetchall()
     return {"items": [dict(r) for r in rows]}
 
 class ApiKeyReq(BaseModel):
@@ -559,7 +567,7 @@ def require_api_key(request: Request, scope: str):
 
 @app.post("/api/v1/verify")
 def api_verify(req: VerifyReq, request: Request):
-    return verify_license(req, require_api_key(request, "verify"))
+    return verify_license(req, require_api_key(request, "verify"), client_ip(request))
 
 @app.post("/api/v1/keys")
 def api_generate(req: GenerateReq, request: Request):
@@ -594,28 +602,46 @@ def ban_device(req: BanDeviceReq):
 @app.post("/client/verify")
 def client_verify(req: VerifyReq, request: Request):
     if os.getenv("REQUIRE_API_KEY") == "1":
-        return verify_license(req, require_api_key(request, "verify"))
-    return verify_license(req, None)
+        return verify_license(req, require_api_key(request, "verify"), client_ip(request))
+    return verify_license(req, None, client_ip(request))
 
 # URL แยกโปรแกรม: รับเฉพาะคีย์ของโปรแกรมนั้น
 @app.post("/client/verify/{program_id}")
 def client_verify_program(program_id: int, req: VerifyReq, request: Request):
     if os.getenv("REQUIRE_API_KEY") == "1" and require_api_key(request, "verify") != program_id:
         raise HTTPException(status_code=401, detail="API key ไม่ตรงกับโปรแกรม")
-    return verify_license(req, program_id)
+    return verify_license(req, program_id, client_ip(request))
 
 def version_tuple(text: str):
     return ([int(n) for n in re.findall(r"\d+", text)] + [0, 0, 0, 0])[:4]
 
-def verify_license(req: VerifyReq, program_id: Optional[int]):
+DISCORD_WEBHOOK = os.getenv("DISCORD_WEBHOOK_URL", "").strip()
+VERIFY_WINDOW, VERIFY_MAX_FAILS = 600, 30
+
+def notify(text: str):
+    if not DISCORD_WEBHOOK.startswith("https://discord.com/api/webhooks/"):
+        return
+    body = json.dumps({"content": text[:1900], "allowed_mentions": {"parse": []}}).encode()
+    try:
+        urllib.request.urlopen(urllib.request.Request(DISCORD_WEBHOOK, body, {"Content-Type": "application/json", "User-Agent": "goatx-keygen"}), timeout=3).close()
+    except Exception:
+        log.warning("Discord notification failed")  # ห้าม log URL เพราะมี token
+
+def verify_license(req: VerifyReq, program_id: Optional[int], ip: str = ""):
     raw_key, hwid = req.key.strip(), req.hwid.strip()
     if not raw_key or not hwid:
         raise HTTPException(status_code=400, detail="Missing key or hwid")
     kh = hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
     now = datetime.now(timezone.utc)
+    new_device = None
     with db() as conn:
+        since = time.time() - VERIFY_WINDOW
+        if conn.execute("SELECT COUNT(*) AS n FROM verify_fails WHERE ip = ? AND t > ?", (ip, since)).fetchone()["n"] >= VERIFY_MAX_FAILS:
+            raise HTTPException(status_code=429, detail="too_many_attempts")
         row = conn.execute("SELECT * FROM licenses WHERE key_hash = ? FOR UPDATE", (kh,)).fetchone()
         if not row or row["program_id"] != program_id:
+            conn.execute("DELETE FROM verify_fails WHERE t <= ?", (since,))
+            conn.execute("INSERT INTO verify_fails (t, ip) VALUES (?, ?)", (time.time(), ip))
             return {"valid": False, "reason": "invalid_key"}
         program_id = row["program_id"]
         program = conn.execute("SELECT * FROM programs WHERE id = ?", (program_id,)).fetchone() if program_id else None
@@ -625,7 +651,10 @@ def verify_license(req: VerifyReq, program_id: Optional[int]):
             return {"valid": False, "reason": "program_disabled", "message": program["message"]}
         if program and program["min_version"] and version_tuple(req.app_version) < version_tuple(program["min_version"]):
             return {"valid": False, "reason": "update_required", "min_version": program["min_version"], "message": program["message"], "download_url": program["download_url"]}
+        def reject(reason):
+            add_log(conn, row["key_prefix"], "reject", hwid, f"{reason} {ip}")
         if row["status"] in ("revoked", "paused"):
+            reject(row["status"])
             return {"valid": False, "reason": row["status"]}
         if hwid in json.loads(row["blacklist_hwids"] or "[]"):
             return {"valid": False, "reason": "hwid_banned"}
@@ -640,11 +669,15 @@ def verify_license(req: VerifyReq, program_id: Optional[int]):
         hwids = json.loads(row["bound_hwids"] or "[]")
         if hwid not in hwids:
             if len(hwids) >= int(row["max_devices"]):
+                reject("hwid_limit_reached")
                 return {"valid": False, "reason": "hwid_limit_reached"}
             hwids.append(hwid)
             add_log(conn, row["key_prefix"], "bind", hwid)
+            new_device = f"🔑 เครื่องใหม่ผูกคีย์ {row['key_prefix']}\nHWID: {hwid}\nIP: {ip}"
         conn.execute("UPDATE licenses SET status=?, activated_at=?, expires_at=?, bound_hwids=?, last_hwid=? WHERE id=?", (status, activated_at, expires_at, json.dumps(hwids), hwid, row["id"]))
-        conn.execute("UPDATE licenses SET last_seen = ?, app_version = ? WHERE id = ?", (now.isoformat(), req.app_version[:30], row["id"]))
+        conn.execute("UPDATE licenses SET last_seen = ?, app_version = ?, last_ip = ? WHERE id = ?", (now.isoformat(), req.app_version[:30], ip, row["id"]))
+    if new_device:
+        notify(new_device)
     exp_token = "LIFETIME" if is_life else (expires_at or "")
     sig = hmac.new(SESSION_SECRET.encode("utf-8"), f"{kh}:{hwid}:{exp_token}".encode("utf-8"), hashlib.sha256).hexdigest()
     rem = -1 if is_life else max(0, int((parse_time(expires_at) - now).total_seconds()))
