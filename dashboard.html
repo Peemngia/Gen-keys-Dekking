@@ -62,8 +62,8 @@ tr.group td{background:var(--in);color:var(--acc);font-weight:700;cursor:pointer
 <div id="progList"></div>
 </section>
 <section id="api" class="box" hidden>
-<p>ตรวจคีย์ (POST) <span class="mut">URL นี้ใช้ได้กับคีย์ที่ไม่ระบุโปรแกรมเท่านั้น คีย์ของโปรแกรมให้คัดลอก URL จากเมนูโปรแกรม</span></p><div class="row"><input id="url1" readonly style="flex:1;min-width:220px"><button id="copy1">คัดลอก</button></div>
-<p>สร้างคีย์ (POST) <span class="mut">ใช้กับบอตหรือร้านค้าของคุณ ห้ามใส่ในโปรแกรมที่แจกลูกค้า</span></p><div class="row"><input id="url2" readonly style="flex:1;min-width:220px"><button id="copy2">คัดลอก</button></div>
+<div id="apiProgs"></div>
+<p class="mut">สร้าง API Key แยกทีละอัน</p>
 <div class="row"><input id="apiName" placeholder="ชื่อ API Key" maxlength="60"><select id="scope"><option value="verify">ตรวจคีย์</option><option value="generate">สร้างคีย์</option></select><button id="apiCreate" class="pri">สร้าง API Key</button><span class="mut">ของโปรแกรมที่เลือกด้านซ้าย</span></div>
 <div class="row"><input id="apiNew" readonly placeholder="API Key ใหม่จะแสดงที่นี่ครั้งเดียว" style="flex:1;min-width:220px"><button id="copyApi">คัดลอก API Key</button></div>
 <table><thead><tr><th>ชื่อ</th><th>โปรแกรม</th><th>ประเภท</th><th>ขึ้นต้นด้วย</th><th>ใช้ล่าสุด</th><th></th></tr></thead><tbody id="apiRows"></tbody></table>
@@ -209,6 +209,25 @@ function detail(id) {
   );
 }
 
+function apiCards() {
+  const list = programs.filter(p => $("prog").value === "" || p.id === pid());
+  $("apiProgs").replaceChildren(...list.map(p => {
+    const line = (title, value) => { const d = el("div", null, {className:"row"}); d.append(el("span", title, {style:"width:150px"}), el("input", null, {value, readOnly:true, style:"flex:1;min-width:220px"}), btn("คัดลอก", () => copy(value))); return d; };
+    const out = el("div");
+    const make = btn("สร้าง API Key ทั้ง 2 แบบ", async () => {
+      for (const [scope, title] of [["verify","API Key ตรวจคีย์"], ["generate","API Key สร้างคีย์"]]) {
+        const d = await api("/admin/apikeys", {name:p.name + " " + scope, program_id:p.id, scope});
+        out.append(line(title, d.api_key));
+      }
+      await loadApi(); say("สร้างแล้ว คัดลอกเก็บไว้ตอนนี้ คีย์แสดงครั้งเดียว");
+    }, "pri");
+    const box = el("div", null, {className:"box row", style:"display:block"});
+    box.append(el("h3", p.name), line("ตรวจคีย์ (POST)", location.origin + "/client/verify/" + p.id), line("สร้างคีย์ (POST)", location.origin + "/api/v1/keys"),
+      el("p", "สร้างคีย์ต้องใช้ API Key แบบสร้างคีย์ ใช้กับบอตหรือร้านค้าเท่านั้น ห้ามใส่ในโปรแกรมหรือหน้าเว็บที่ลูกค้าเข้าถึง", {className:"mut"}), make, out);
+    return box;
+  }));
+  if (!list.length) $("apiProgs").append(el("p", "เพิ่มโปรแกรมในเมนูโปรแกรม หรือเลือกโปรแกรมทางซ้าย", {className:"mut"}));
+}
 async function loadApi() {
   $("apiRows").replaceChildren(...(await api("/admin/apikeys")).items.map(k => {
     const tr = el("tr"); [k.name, progName(k.program_id), k.scope === "generate" ? "สร้างคีย์" : "ตรวจคีย์", k.prefix + "…", k.last_used ? when(k.last_used) : "ยังไม่เคย"].forEach(v => tr.append(el("td", v)));
@@ -216,9 +235,7 @@ async function loadApi() {
     tr.append(td); return tr;
   }));
 }
-$("url1").value = location.origin + "/client/verify"; $("url2").value = location.origin + "/api/v1/keys";
-$("copy1").onclick = () => run(() => copy($("url1").value)); $("copy2").onclick = () => run(() => copy($("url2").value));
-$("prog").onchange = () => { sel.clear(); page = 0; render(); home(); };
+$("prog").onchange = () => { sel.clear(); page = 0; render(); home(); apiCards(); };
 $("banAdd").onclick = () => run(async () => { await api("/admin/banned", {hwid:$("banHwid").value, reason:$("banReason").value}); $("banHwid").value = ""; await loadBanned(); });
 for (const [id, action, label] of [["pauseSel","pause","พัก"],["resumeSel","resume","เปิดใช้"],["resetSel","reset_hwid","รีเซ็ต HWID"]]) $(id).onclick = () => run(async () => {
   if (!sel.size || !confirm(label + " " + sel.size + " คีย์?")) return;
@@ -258,7 +275,7 @@ function saveFile(name, text, type) { const url = URL.createObjectURL(new Blob([
 const toCsv = rows => "\ufeff" + rows.map(r => r.map(v => '"' + String(v ?? "").replace(/^[=+\-@]/, "'$&").replaceAll('"', '""') + '"').join(",")).join("\n");
 async function tab(name) {
   await loadPrograms(); $("title").textContent = [...$("tabs").children].find(b => b.dataset.tab === name).textContent;
-  if (name === "api") await loadApi();
+  if (name === "api") { await loadApi(); apiCards(); }
   for (const s of document.querySelectorAll("section")) s.hidden = s.id !== name;
   for (const b of $("tabs").children) b.setAttribute("aria-pressed", b.dataset.tab === name);
   if (name === "keys") await load();

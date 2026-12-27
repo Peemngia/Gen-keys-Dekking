@@ -685,4 +685,19 @@ def verify_license(req: VerifyReq, program_id: Optional[int], ip: str = ""):
             "program": program["name"] if program else None, "message": program["message"] if program else "",
             "download_url": program["download_url"] if program else ""}
 
+# ให้หน้าเว็บโดเมนอื่นเรียกได้เฉพาะ API ตรวจคีย์ (ไม่เปิดให้ /admin และ API สร้างคีย์)
+@app.middleware("http")
+async def verify_cors(request: Request, call_next):
+    path = request.url.path
+    if not (path == "/client/verify" or path.startswith("/client/verify/") or path == "/api/v1/verify"):
+        return await call_next(request)
+    if request.method == "OPTIONS":
+        response = Response(status_code=204)
+    else:
+        response = await call_next(request)
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Methods"] = "POST"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-API-Key"
+    return response
+
 app.include_router(admin)
