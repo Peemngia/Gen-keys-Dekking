@@ -32,6 +32,9 @@ tr.group td{background:var(--in);color:var(--acc);font-weight:700;cursor:pointer
 
 <section id="home" hidden><div class="stats" id="stats"></div><div class="box row" style="display:block"><p>เปิดใช้คีย์ใหม่ 7 วันล่าสุด</p><div class="bars" id="bars"></div></div><div class="box"><table><thead><tr><th>ใกล้หมดอายุ (3 วัน)</th><th>หมายเหตุ</th><th>หมดอายุ</th></tr></thead><tbody id="soon"></tbody></table></div></section>
 <section id="banned" class="box" hidden><div class="row"><input id="banHwid" placeholder="HWID ที่จะแบนจากทุกคีย์" style="flex:1"><input id="banReason" placeholder="เหตุผล"><button id="banAdd" class="del">แบนเครื่อง</button></div><table><thead><tr><th>HWID</th><th>เหตุผล</th><th>เมื่อ</th><th></th></tr></thead><tbody id="banRows"></tbody></table></section>
+<section id="users" class="box" hidden><p class="mut">ลูกค้าสมัครจากในโปรแกรมด้วยคีย์ 1 คีย์ ต่อ 1 บัญชี</p><table><thead><tr><th>ผู้ใช้</th><th>โปรแกรม</th><th>คีย์</th><th>สมัครเมื่อ</th><th></th></tr></thead><tbody id="userRows"></tbody></table></section>
+<section id="vars" class="box" hidden><p class="mut">ส่งให้โปรแกรมหลังคีย์ผ่าน ลูกค้าที่มีคีย์อ่านค่าได้ ห้ามใส่รหัสลับ</p><div class="row"><input id="varName" placeholder="ชื่อ เช่น download_url" maxlength="50"><input id="varValue" placeholder="ค่า" style="flex:1"><button id="varSave" class="pri">บันทึก</button></div><table><thead><tr><th>โปรแกรม</th><th>ชื่อ</th><th>ค่า</th><th></th></tr></thead><tbody id="varRows"></tbody></table></section>
+<section id="resellers" class="box" hidden><p class="mut">หน้าเว็บของตัวแทน: <code id="rsUrl"></code></p><div class="row"><input id="rsName" placeholder="ชื่อตัวแทน"><label>โควตาคีย์ <input id="rsQuota" type="number" value="10" min="0" style="width:90px"></label><label>วันสูงสุด <input id="rsDays" type="number" value="30" min="1" style="width:90px"></label><button id="rsAdd" class="pri">เพิ่มตัวแทน</button></div><input id="rsToken" readonly placeholder="รหัสตัวแทนแสดงครั้งเดียว" style="width:100%"><table><thead><tr><th>ชื่อ</th><th>โปรแกรม</th><th>เหลือ</th><th>วันสูงสุด</th><th></th></tr></thead><tbody id="rsRows"></tbody></table></section>
 <section id="keys" hidden>
 <div class="row" id="groups"></div><div class="row" id="filters"></div>
 <div class="row"><input id="q" placeholder="ค้นหาคีย์ หมายเหตุ หรือ HWID" style="flex:1;min-width:200px"><button id="reload">รีเฟรช</button><label><input type="checkbox" id="auto"> รีเฟรชอัตโนมัติ</label></div>
@@ -108,9 +111,10 @@ async function loadPrograms() {
       note = el("input", null, {value:p.message, placeholder:"ข้อความถึงผู้ใช้"}), dl = el("input", null, {value:p.download_url, placeholder:"ลิงก์ดาวน์โหลด https://"}),
       url = location.origin + "/client/verify/" + p.id, on = el("input", null, {type:"checkbox", checked:!!p.enabled});
     const label = el("label", " เปิดใช้งาน"); label.prepend(on);
+    const lock = el("input", null, {type:"checkbox", checked:!!p.hwid_lock}), lockLabel = el("label", " ล็อก HWID"); lockLabel.prepend(lock);
     const box = el("div", null, {className:"box row"});
-    box.append(name, ver, note, dl, label, el("code", url), btn("คัดลอก URL", () => copy(url)), el("span", items.filter(x => x.program_id === p.id).length + " คีย์", {className:"mut"}),
-      btn("บันทึก", async () => { await api("/admin/programs", {id:p.id, name:name.value, min_version:ver.value, message:note.value, download_url:dl.value, enabled:on.checked}); await loadPrograms(); say("บันทึกแล้ว"); }, "pri"),
+    box.append(name, ver, note, dl, label, lockLabel, el("code", url), btn("คัดลอก URL", () => copy(url)), el("span", items.filter(x => x.program_id === p.id).length + " คีย์", {className:"mut"}),
+      btn("บันทึก", async () => { await api("/admin/programs", {id:p.id, name:name.value, min_version:ver.value, message:note.value, download_url:dl.value, enabled:on.checked, hwid_lock:lock.checked}); await loadPrograms(); say("บันทึกแล้ว"); }, "pri"),
       btn("ลบ", async () => { if (!confirm("ลบโปรแกรม " + p.name + " และ API Key ของโปรแกรมนี้?")) return; await api("/admin/programs/delete", {id:p.id}); await loadPrograms(); }, "del"));
     return box;
   }));
@@ -222,20 +226,41 @@ function apiCards() {
       await loadApi(); say("สร้างแล้ว คัดลอกเก็บไว้ตอนนี้ คีย์แสดงครั้งเดียว");
     }, "pri");
     const box = el("div", null, {className:"box row", style:"display:block"});
-    box.append(el("h3", p.name), line("ตรวจคีย์ (POST)", location.origin + "/client/verify/" + p.id), line("สร้างคีย์ (POST)", location.origin + "/api/v1/keys"),
+    box.append(el("h3", p.name), line("ตรวจคีย์ (POST)", location.origin + "/client/verify/" + p.id), line("สร้างคีย์ (POST)", location.origin + "/api/v1/keys"), line("สมัครสมาชิก (POST)", location.origin + "/client/register/" + p.id), line("ล็อกอิน (POST)", location.origin + "/client/login/" + p.id),
       el("p", "สร้างคีย์ต้องใช้ API Key แบบสร้างคีย์ ใช้กับบอตหรือร้านค้าเท่านั้น ห้ามใส่ในโปรแกรมหรือหน้าเว็บที่ลูกค้าเข้าถึง", {className:"mut"}), make, out);
     return box;
   }));
   if (!list.length) $("apiProgs").append(el("p", "เพิ่มโปรแกรมในเมนูโปรแกรม หรือเลือกโปรแกรมทางซ้าย", {className:"mut"}));
 }
+const mine = list => list.filter(x => $("prog").value === "" || x.program_id === pid());
+function tableRow(values, ...buttons) { const tr = el("tr"); values.forEach(v => tr.append(el("td", v))); const td = el("td"); td.append(...buttons); tr.append(td); return tr; }
+async function loadResellers() {
+  $("rsUrl").textContent = location.origin + "/reseller";
+  $("rsRows").replaceChildren(...mine((await api("/admin/resellers")).items).map(r => tableRow([r.name, progName(r.program_id), r.quota, r.max_days],
+    btn("เติมโควตา", async () => { const add = parseInt(prompt("เพิ่มกี่คีย์ (ติดลบเพื่อลด)")); if (add) { await api("/admin/resellers/quota", {id:r.id, add}); await loadResellers(); } }), " ",
+    btn("ลบ", async () => { if (confirm("ลบตัวแทน " + r.name + "?")) { await api("/admin/apikeys/delete", {id:r.id}); await loadResellers(); } }, "del"))));
+}
+async function loadUsers() {
+  $("userRows").replaceChildren(...mine((await api("/admin/users")).items).map(u => tableRow([u.username, progName(u.program_id), u.key_value, when(u.created_at)],
+    btn(u.banned ? "ปลดแบน" : "แบน", async () => { await api("/admin/users/ban", {id:u.id}); await loadUsers(); }), " ",
+    btn("ตั้งรหัสใหม่", async () => { const password = prompt("รหัสผ่านใหม่ (อย่างน้อย 8 ตัว)"); if (password) { await api("/admin/users/password", {id:u.id, password}); say("เปลี่ยนแล้ว"); } }), " ",
+    btn("ลบ", async () => { if (confirm("ลบบัญชี " + u.username + "?")) { await api("/admin/users/delete", {id:u.id}); await loadUsers(); } }, "del"))));
+}
+async function loadVars() {
+  $("varRows").replaceChildren(...mine((await api("/admin/variables")).items).map(v => tableRow([progName(v.program_id), v.name, v.value],
+    btn("แก้", () => { $("prog").value = v.program_id; $("varName").value = v.name; $("varValue").value = v.value; }), " ",
+    btn("ลบ", async () => { if (confirm("ลบ " + v.name + "?")) { await api("/admin/variables", {program_id:v.program_id, name:v.name, value:null}); await loadVars(); } }, "del"))));
+}
 async function loadApi() {
   $("apiRows").replaceChildren(...(await api("/admin/apikeys")).items.map(k => {
-    const tr = el("tr"); [k.name, progName(k.program_id), k.scope === "generate" ? "สร้างคีย์" : "ตรวจคีย์", k.prefix + "…", k.last_used ? when(k.last_used) : "ยังไม่เคย"].forEach(v => tr.append(el("td", v)));
+    const tr = el("tr"); [k.name, progName(k.program_id), {generate:"สร้างคีย์", reseller:"ตัวแทน", verify:"ตรวจคีย์"}[k.scope], k.prefix + "…", k.last_used ? when(k.last_used) : "ยังไม่เคย"].forEach(v => tr.append(el("td", v)));
     const td = el("td"); td.append(btn("ลบ", async () => { if (!confirm("ลบ API Key นี้? โปรแกรมที่ใช้อยู่จะเชื่อมต่อไม่ได้")) return; await api("/admin/apikeys/delete", {id:k.id}); await loadApi(); }, "del"));
     tr.append(td); return tr;
   }));
 }
-$("prog").onchange = () => { sel.clear(); page = 0; render(); home(); apiCards(); };
+$("prog").onchange = () => { sel.clear(); page = 0; render(); home(); apiCards(); run(async () => { await loadUsers(); await loadVars(); await loadResellers(); }); };
+$("rsAdd").onclick = () => run(async () => { if (!pid() || !$("rsName").value.trim()) return say("เลือกโปรแกรมและใส่ชื่อ"); $("rsToken").value = (await api("/admin/resellers", {name:$("rsName").value, program_id:pid(), quota:+$("rsQuota").value, max_days:+$("rsDays").value})).token; await loadResellers(); say("คัดลอกรหัสตัวแทนเก็บไว้ตอนนี้"); });
+$("varSave").onclick = () => run(async () => { if (!pid()) return say("เลือกโปรแกรมทางซ้ายก่อน"); await api("/admin/variables", {program_id:pid(), name:$("varName").value, value:$("varValue").value}); await loadVars(); say("บันทึกแล้ว"); });
 $("banAdd").onclick = () => run(async () => { await api("/admin/banned", {hwid:$("banHwid").value, reason:$("banReason").value}); $("banHwid").value = ""; await loadBanned(); });
 for (const [id, action, label] of [["pauseSel","pause","พัก"],["resumeSel","resume","เปิดใช้"],["resetSel","reset_hwid","รีเซ็ต HWID"]]) $(id).onclick = () => run(async () => {
   if (!sel.size || !confirm(label + " " + sel.size + " คีย์?")) return;
@@ -281,10 +306,13 @@ async function tab(name) {
   if (name === "keys") await load();
   if (name === "home") { await load(); home(); }
   if (name === "banned") await loadBanned();
+  if (name === "users") await loadUsers();
+  if (name === "resellers") await loadResellers();
+  if (name === "vars") await loadVars();
   if (name === "programs") { await load(); await loadPrograms(); }
   if (name === "logs") { logs = (await api("/admin/logs")).items; showLogs(); }
 }
-for (const [k, n] of [["home","ภาพรวม"],["keys","รายการคีย์"],["banned","เครื่องที่แบน"],["programs","โปรแกรม"],["create","สร้างคีย์"],["backup","สำรองข้อมูล"],["logs","ประวัติ"],["api","API"]]) {
+for (const [k, n] of [["home","ภาพรวม"],["keys","รายการคีย์"],["users","ผู้ใช้"],["vars","ตัวแปร"],["resellers","ตัวแทนขาย"],["banned","เครื่องที่แบน"],["programs","โปรแกรม"],["create","สร้างคีย์"],["backup","สำรองข้อมูล"],["logs","ประวัติ"],["api","API"]]) {
   const b = btn(n, () => tab(k)); b.dataset.tab = k; $("tabs").append(b);
 }
 $("q").oninput = () => { page = 0; sel.clear(); render(); };
@@ -319,7 +347,7 @@ $("file").onchange = e => run(async () => {
   let data = JSON.parse(await f.text()); data = data.snapshot || data;
   const list = data.licenses || []; let n = 0;
   if (!list.length) return say("ไม่พบคีย์ในไฟล์");
-  for (let i = 0; i < list.length; i += 500) { n += (await api("/admin/backup/import", {snapshot:{programs:data.programs || [], licenses:list.slice(i, i + 500)}})).imported; say("กู้คืนแล้ว " + n + "/" + list.length + " คีย์"); }
+  for (let i = 0; i < list.length; i += 500) { n += (await api("/admin/backup/import", {snapshot:{users:i ? [] : data.users || [], variables:i ? [] : data.variables || [], banned_hwids:i ? [] : data.banned_hwids || [], programs:data.programs || [], licenses:list.slice(i, i + 500)}})).imported; say("กู้คืนแล้ว " + n + "/" + list.length + " คีย์"); }
 });
 $("logout").onclick = async () => { await fetch("/auth/logout", {method:"POST"}); location.reload(); };
 $("logQ").oninput = showLogs; $("logType").onchange = showLogs;

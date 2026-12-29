@@ -8,12 +8,13 @@ import json
 import logging
 import re
 import urllib.request
+from urllib.parse import parse_qs
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 
 DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
@@ -140,6 +141,12 @@ def init_db():
         for col in ("paused_at", "last_seen", "app_version", "last_ip"):
             conn.execute(f"ALTER TABLE licenses ADD COLUMN IF NOT EXISTS {col} TEXT")
         conn.execute("ALTER TABLE programs ADD COLUMN IF NOT EXISTS download_url TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE TABLE IF NOT EXISTS users (id BIGSERIAL PRIMARY KEY, program_id BIGINT NOT NULL, username TEXT NOT NULL, password TEXT NOT NULL, key_value TEXT UNIQUE NOT NULL, created_at TEXT NOT NULL, UNIQUE (program_id, username))")
+        conn.execute("CREATE TABLE IF NOT EXISTS variables (program_id BIGINT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (program_id, name))")
+        conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS banned INTEGER NOT NULL DEFAULT 0")
+        conn.execute("ALTER TABLE programs ADD COLUMN IF NOT EXISTS hwid_lock INTEGER NOT NULL DEFAULT 1")
+        conn.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS quota INTEGER")
+        conn.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS max_days INTEGER")
         conn.execute("CREATE TABLE IF NOT EXISTS verify_fails (t DOUBLE PRECISION NOT NULL, ip TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS banned_hwids (hwid TEXT PRIMARY KEY, reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)")
         conn.execute("ALTER TABLE api_keys ADD COLUMN IF NOT EXISTS program_id BIGINT")
@@ -375,7 +382,9 @@ def export_backup():
         lics = [dict(r) for r in conn.execute("SELECT * FROM licenses").fetchall()]
         programs = conn.execute("SELECT * FROM programs").fetchall()
         banned = conn.execute("SELECT * FROM banned_hwids").fetchall()
-    payload = {"banned_hwids": banned, "programs": programs, "exported_at": datetime.now(timezone.utc).isoformat(), "licenses": lics}
+        users = conn.execute("SELECT * FROM users").fetchall()
+        variables = conn.execute("SELECT * FROM variables").fetchall()
+    payload = {"users": users, "variables": variables, "banned_hwids": banned, "programs": programs, "exported_at": datetime.now(timezone.utc).isoformat(), "licenses": lics}
     return {"snapshot": payload}
 
 @admin.post("/backup/import")
@@ -392,7 +401,13 @@ def import_backup(req: ImportReq):
                 conn.execute("INSERT INTO programs (id, name, enabled, min_version, message) VALUES (?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
                              (int(p["id"]), p["name"], int(p["enabled"]), p["min_version"], p["message"]))
                 conn.execute("SELECT setval(pg_get_serial_sequence('programs','id'), (SELECT MAX(id) FROM programs))")
+                conn.execute("UPDATE programs SET hwid_lock = ? WHERE id = ?", (p.get("hwid_lock", 1), int(p["id"])))
                 conn.execute("UPDATE programs SET download_url = ? WHERE id = ? AND download_url = ''", (p.get("download_url", ""), int(p["id"])))
+            for u in data.get("users", []):
+                conn.execute("INSERT INTO users (program_id, username, password, key_value, created_at, banned) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
+                             (u["program_id"], u["username"], u["password"], u["key_value"], u["created_at"], u.get("banned", 0)))
+            for x in data.get("variables", []):
+                conn.execute("INSERT INTO variables (program_id, name, value) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", (x["program_id"], x["name"], x["value"]))
             for b in data.get("banned_hwids", []):
                 conn.execute("INSERT INTO banned_hwids (hwid, reason, created_at) VALUES (?, ?, ?) ON CONFLICT (hwid) DO NOTHING", (b["hwid"], b["reason"], b["created_at"]))
             for r in lics:
@@ -496,6 +511,7 @@ class ProgramReq(BaseModel):
     min_version: str = Field(default="", max_length=20)
     message: str = Field(default="", max_length=300)
     download_url: str = Field(default="", max_length=500, pattern=r"^(https?://\S+)?$")
+    hwid_lock: bool = True
 
 class MoveReq(BaseModel):
     ids: list[int] = Field(min_length=1, max_length=500)
@@ -511,6 +527,8 @@ def save_program(req: ProgramReq):
     values = (req.name.strip(), int(req.enabled), req.min_version.strip(), req.message, req.download_url)
     try:
         with db() as conn:
+            if req.id is not None:
+                conn.execute("UPDATE programs SET hwid_lock = ? WHERE id = ?", (int(req.hwid_lock), req.id))
             if req.id is None:
                 conn.execute("INSERT INTO programs (name, enabled, min_version, message, download_url) VALUES (?, ?, ?, ?, ?)", values)
             else:
@@ -524,7 +542,8 @@ def delete_program(req: IdReq):
     with db() as conn:
         if conn.execute("SELECT 1 FROM licenses WHERE program_id = ? LIMIT 1", (req.id,)).fetchone():
             raise HTTPException(status_code=400, detail="ยังมีคีย์ในโปรแกรมนี้ ให้ย้ายหรือลบคีย์ก่อน")
-        conn.execute("DELETE FROM api_keys WHERE program_id = ?", (req.id,))
+        for table in ("api_keys", "users", "variables"):
+            conn.execute(f"DELETE FROM {table} WHERE program_id = ?", (req.id,))
         conn.execute("DELETE FROM programs WHERE id = ?", (req.id,))
     return {"ok": True}
 
@@ -667,7 +686,7 @@ def verify_license(req: VerifyReq, program_id: Optional[int], ip: str = ""):
             conn.execute("UPDATE licenses SET status = 'expired' WHERE id = ?", (row["id"],))
             return {"valid": False, "reason": "expired"}
         hwids = json.loads(row["bound_hwids"] or "[]")
-        if hwid not in hwids:
+        if hwid not in hwids and not (program and not program["hwid_lock"]):
             if len(hwids) >= int(row["max_devices"]):
                 reject("hwid_limit_reached")
                 return {"valid": False, "reason": "hwid_limit_reached"}
@@ -676,6 +695,8 @@ def verify_license(req: VerifyReq, program_id: Optional[int], ip: str = ""):
             new_device = f"🔑 เครื่องใหม่ผูกคีย์ {row['key_prefix']}\nHWID: {hwid}\nIP: {ip}"
         conn.execute("UPDATE licenses SET status=?, activated_at=?, expires_at=?, bound_hwids=?, last_hwid=? WHERE id=?", (status, activated_at, expires_at, json.dumps(hwids), hwid, row["id"]))
         conn.execute("UPDATE licenses SET last_seen = ?, app_version = ?, last_ip = ? WHERE id = ?", (now.isoformat(), req.app_version[:30], ip, row["id"]))
+    with db() as conn:
+        variables = {r["name"]: r["value"] for r in conn.execute("SELECT name, value FROM variables WHERE program_id = ?", (program_id or 0,)).fetchall()}
     if new_device:
         notify(new_device)
     exp_token = "LIFETIME" if is_life else (expires_at or "")
@@ -683,21 +704,221 @@ def verify_license(req: VerifyReq, program_id: Optional[int], ip: str = ""):
     rem = -1 if is_life else max(0, int((parse_time(expires_at) - now).total_seconds()))
     return {"valid": True, "lifetime": is_life, "expires_at": expires_at, "remaining_seconds": rem, "session_sig": sig,
             "program": program["name"] if program else None, "message": program["message"] if program else "",
+            "variables": variables, "level": row["plan_name"],
             "download_url": program["download_url"] if program else ""}
 
 # ให้หน้าเว็บโดเมนอื่นเรียกได้เฉพาะ API ตรวจคีย์ (ไม่เปิดให้ /admin และ API สร้างคีย์)
 @app.middleware("http")
 async def verify_cors(request: Request, call_next):
     path = request.url.path
-    if not (path == "/client/verify" or path.startswith("/client/verify/") or path == "/api/v1/verify"):
+    if not (path == "/client/verify" or path.startswith(("/client/verify/", "/client/register/", "/client/login/")) or path == "/api/v1/verify"):
         return await call_next(request)
     if request.method == "OPTIONS":
         response = Response(status_code=204)
     else:
         response = await call_next(request)
     response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Methods"] = "POST"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST"
     response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-API-Key"
     return response
+
+class RegisterReq(BaseModel):
+    username: str = Field(pattern=r"^[A-Za-z0-9_.-]{3,32}$")
+    password: str = Field(min_length=8, max_length=128)
+    key: str = Field(max_length=100)
+
+class UserLoginReq(BaseModel):
+    username: str = Field(max_length=32)
+    password: str = Field(max_length=128)
+    hwid: str = Field(max_length=256)
+    app_version: str = "1.0.0"
+
+def hash_password(password: str, salt: str = "") -> str:
+    salt = salt or secrets.token_hex(16)
+    return salt + "$" + hashlib.scrypt(password.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex()
+
+def too_many(conn, ip):
+    if conn.execute("SELECT COUNT(*) AS n FROM verify_fails WHERE ip = ? AND t > ?", (ip, time.time() - VERIFY_WINDOW)).fetchone()["n"] >= VERIFY_MAX_FAILS:
+        raise HTTPException(status_code=429, detail="too_many_attempts")
+
+def fail(conn, ip, reason):
+    conn.execute("INSERT INTO verify_fails (t, ip) VALUES (?, ?)", (time.time(), ip))
+    return {"valid": False, "reason": reason}
+
+@app.post("/client/register/{program_id}")
+def register(program_id: int, req: RegisterReq, request: Request):
+    ip, key, name = client_ip(request), req.key.strip(), req.username.lower()
+    with db() as conn:
+        too_many(conn, ip)
+        row = conn.execute("SELECT * FROM licenses WHERE key_hash = ? FOR UPDATE", (hashlib.sha256(key.encode()).hexdigest(),)).fetchone()
+        if not row or row["program_id"] != program_id:
+            return fail(conn, ip, "invalid_key")
+        if row["status"] in ("revoked", "paused"):
+            return {"valid": False, "reason": row["status"]}
+        if conn.execute("SELECT 1 FROM users WHERE key_value = ?", (key,)).fetchone():
+            return fail(conn, ip, "key_used")
+        done = conn.execute("INSERT INTO users (program_id, username, password, key_value, created_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
+                            (program_id, name, hash_password(req.password), key, datetime.now(timezone.utc).isoformat())).fetchone()
+        if not done:
+            return fail(conn, ip, "username_taken")
+        add_log(conn, row["key_prefix"], "register", "", name)
+    return {"valid": True}
+
+async def login_params(request: Request) -> dict:
+    """อ่านจาก query (GET), JSON หรือฟอร์ม urlencoded (POST)"""
+    if request.method == "GET":
+        return dict(request.query_params)
+    body = (await request.body())[:4096].decode("utf-8", "replace")
+    if "json" in request.headers.get("content-type", ""):
+        try:
+            data = json.loads(body)
+        except ValueError:
+            return {}
+        return data if isinstance(data, dict) else {}
+    return {k: v[0] for k, v in parse_qs(body).items()}
+
+@app.api_route("/client/login/{program_id}", methods=["GET", "POST"])
+def user_login(program_id: int, request: Request, params: dict = Depends(login_params)):
+    username, password, hwid, version = (str(params.get(k) or "") for k in ("username", "password", "hwid", "app_version"))
+    hwid = hwid.strip()
+    if not username or not password or len(username) > 32 or len(password) > 128 or len(hwid) > 256:
+        return JSONResponse({"success": False, "valid": False, "reason": "missing_or_invalid_fields"}, status_code=400)
+    ip = client_ip(request)
+    with db() as conn:
+        too_many(conn, ip)
+        user = conn.execute("SELECT * FROM users WHERE program_id = ? AND username = ?", (program_id, username.lower())).fetchone()
+        if not user or not hmac.compare_digest(user["password"], hash_password(password, user["password"].split("$")[0])):
+            return {"success": False, **fail(conn, ip, "invalid_login")}
+        if user["banned"]:
+            return {"success": False, "valid": False, "reason": "user_banned"}
+        program = conn.execute("SELECT hwid_lock FROM programs WHERE id = ?", (program_id,)).fetchone()
+    if not hwid:
+        if not program or program["hwid_lock"]:  # ไม่ให้ข้ามการล็อกเครื่องด้วยการไม่ส่ง hwid
+            return {"success": False, "valid": False, "reason": "hwid_required"}
+        hwid = "no-hwid"
+    result = verify_license(VerifyReq(key=user["key_value"], hwid=hwid, app_version=version or "1.0.0"), program_id, ip)
+    return {"success": result["valid"], **result, "username": user["username"]}
+
+class VariableReq(BaseModel):
+    program_id: int
+    name: str = Field(min_length=1, max_length=50)
+    value: Optional[str] = Field(default=None, max_length=2000)
+
+@admin.get("/users")
+def list_users():
+    with db() as conn:
+        return {"items": conn.execute("SELECT id, program_id, username, key_value, created_at, banned FROM users ORDER BY id DESC").fetchall()}
+
+@admin.post("/users/delete")
+def delete_user(req: IdReq):
+    with db() as conn:
+        conn.execute("DELETE FROM users WHERE id = ?", (req.id,))
+    return {"ok": True}
+
+@admin.post("/users/password")
+def set_password(req: dict):
+    password = str(req.get("password", ""))
+    if not 8 <= len(password) <= 128:
+        raise HTTPException(status_code=400, detail="รหัสผ่านต้องยาว 8-128 ตัว")
+    with db() as conn:
+        conn.execute("UPDATE users SET password = ? WHERE id = ?", (hash_password(password), int(req["id"])))
+    return {"ok": True}
+
+@admin.get("/variables")
+def list_variables():
+    with db() as conn:
+        return {"items": conn.execute("SELECT * FROM variables ORDER BY program_id, name").fetchall()}
+
+@admin.post("/variables")
+def save_variable(req: VariableReq):
+    with db() as conn:
+        check_program(conn, req.program_id)
+        if req.value is None:
+            conn.execute("DELETE FROM variables WHERE program_id = ? AND name = ?", (req.program_id, req.name))
+        else:
+            conn.execute("INSERT INTO variables (program_id, name, value) VALUES (?, ?, ?) ON CONFLICT (program_id, name) DO UPDATE SET value = excluded.value",
+                         (req.program_id, req.name, req.value))
+    return {"ok": True}
+
+class ResellerReq(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    program_id: int
+    quota: int = Field(ge=0, le=100000)
+    max_days: int = Field(ge=1, le=3650)
+
+class QuotaReq(BaseModel):
+    id: int
+    add: int = Field(ge=-100000, le=100000)
+
+class SellReq(BaseModel):
+    count: int = Field(default=1, ge=1, le=50)
+    days: int = Field(ge=1, le=3650)
+
+@admin.post("/users/ban")
+def ban_user(req: IdReq):
+    with db() as conn:
+        conn.execute("UPDATE users SET banned = 1 - banned WHERE id = ?", (req.id,))
+    return {"ok": True}
+
+@admin.get("/resellers")
+def list_resellers():
+    with db() as conn:
+        return {"items": conn.execute("SELECT id, name, program_id, quota, max_days, last_used FROM api_keys WHERE scope = 'reseller' ORDER BY id DESC").fetchall()}
+
+@admin.post("/resellers")
+def create_reseller(req: ResellerReq):
+    token = "gxr_" + secrets.token_urlsafe(32)
+    with db() as conn:
+        check_program(conn, req.program_id)
+        conn.execute("INSERT INTO api_keys (name, key_hash, prefix, created_at, program_id, scope, quota, max_days) VALUES (?, ?, ?, ?, ?, 'reseller', ?, ?)",
+                     (req.name, hashlib.sha256(token.encode()).hexdigest(), token[:8], datetime.now(timezone.utc).isoformat(), req.program_id, req.quota, req.max_days))
+    return {"token": token}
+
+@admin.post("/resellers/quota")
+def change_quota(req: QuotaReq):
+    with db() as conn:
+        conn.execute("UPDATE api_keys SET quota = GREATEST(quota + ?, 0) WHERE id = ? AND scope = 'reseller'", (req.add, req.id))
+    return {"ok": True}
+
+def reseller_row(conn, request: Request):
+    digest = hashlib.sha256(request.headers.get("x-api-key", "").encode()).hexdigest()
+    row = conn.execute("SELECT * FROM api_keys WHERE key_hash = ? AND scope = 'reseller' FOR UPDATE", (digest,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=401, detail="รหัสตัวแทนไม่ถูกต้อง")
+    return row
+
+@app.get("/reseller/info")
+def reseller_info(request: Request):
+    with db() as conn:
+        me = reseller_row(conn, request)
+        keys = conn.execute("SELECT key_value, status, created_at FROM licenses WHERE note = ? ORDER BY id DESC LIMIT 200", (f"reseller#{me['id']}",)).fetchall()
+    return {"name": me["name"], "quota": me["quota"], "max_days": me["max_days"], "keys": keys}
+
+@app.post("/reseller/generate")
+def reseller_generate(req: SellReq, request: Request):
+    with db() as conn:
+        me = reseller_row(conn, request)
+        if req.days > me["max_days"] or req.count > me["quota"]:
+            raise HTTPException(status_code=400, detail="เกินโควตาหรือจำนวนวันที่กำหนด")
+        conn.execute("UPDATE api_keys SET quota = quota - ?, last_used = ? WHERE id = ?", (req.count, datetime.now(timezone.utc).isoformat(), me["id"]))
+    return generate_keys(GenerateReq(count=req.count, days=req.days, program_id=me["program_id"], note=f"reseller#{me['id']}"))
+
+RESELLER_HTML = """<!doctype html><html lang="th"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Reseller</title>
+<style>body{background:#000;color:#f5f5f7;font:14px system-ui;max-width:520px;margin:auto;padding:20px}input,button,textarea{font:inherit;width:100%;box-sizing:border-box;margin:5px 0;padding:10px;background:#141417;color:#fff;border:1px solid #232328;border-radius:8px}</style>
+<h2>ตัวแทนขาย</h2><input id="t" type="password" placeholder="รหัสตัวแทน"><button id="in">เข้าใช้งาน</button><p id="info"></p>
+<input id="count" type="number" value="1" min="1" aria-label="จำนวนคีย์"><input id="days" type="number" value="30" min="1" aria-label="จำนวนวัน"><button id="gen">สร้างคีย์ (จำนวน / วัน)</button><textarea id="out" rows="12" readonly></textarea>
+<script nonce="__NONCE__">
+const $=id=>document.getElementById(id);
+async function call(url,body){const r=await fetch(url,{method:body?"POST":"GET",headers:{"Content-Type":"application/json","X-API-Key":$("t").value.trim()},body:body&&JSON.stringify(body)});const d=await r.json();if(!r.ok)throw new Error(typeof d.detail==="string"?d.detail:"ข้อมูลไม่ถูกต้อง");return d}
+async function info(){const d=await call("/reseller/info");$("info").textContent=d.name+" | เหลือ "+d.quota+" คีย์ | สูงสุด "+d.max_days+" วัน";$("out").value=d.keys.map(k=>k.key_value+"  "+k.status).join("\\n")}
+$("in").onclick=()=>info().catch(e=>$("info").textContent=e.message);
+$("gen").onclick=async()=>{$("gen").disabled=true;try{await call("/reseller/generate",{count:+$("count").value,days:+$("days").value});await info()}catch(e){$("info").textContent=e.message}$("gen").disabled=false};
+</script></html>"""
+
+@app.get("/reseller", response_class=HTMLResponse)
+def reseller_page():
+    nonce = secrets.token_urlsafe(16)
+    csp = f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'"
+    return HTMLResponse(RESELLER_HTML.replace("__NONCE__", nonce), headers={"Content-Security-Policy": csp})
 
 app.include_router(admin)
